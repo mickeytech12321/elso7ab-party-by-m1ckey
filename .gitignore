@@ -1,0 +1,14 @@
+# .gitignore for Elso7ab Party
+
+node_modules/
+.next/
+.env*
+*.log
+.DS_Store
+
+# Environment examples (commit a sample, keep real secrets out)
+.env.example
+
+# Next.js build artifacts
+.vercel/**
+/*.tgz

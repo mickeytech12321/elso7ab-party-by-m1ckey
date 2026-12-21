@@ -30,6 +30,8 @@ export const DEFAULT_SETTINGS: RoomSettings = {
   allLetters: false,
 };
 
+export type PlayerStatus = 'active' | 'waiting';
+
 export interface RoomPlayer {
   id: string;
   displayName: string;
@@ -38,6 +40,8 @@ export interface RoomPlayer {
   connected: boolean;
   ready: boolean;
   score: number;
+  /** 'waiting' = joined mid-match; becomes 'active' from the next round. */
+  status: PlayerStatus;
   submitted: boolean;
 }
 
@@ -60,6 +64,7 @@ export interface RoomState {
   hostId: string;
   selfId: string;
   players: RoomPlayer[];
+  waitingCount?: number;
   settings: RoomSettings;
   round: {
     index: number;
@@ -116,6 +121,7 @@ export interface RoomCheckResult {
   exists: true;
   phase: RoomPhase;
   playerCount: number;
+  waitingCount?: number;
   maxPlayers: number;
   full: boolean;
   settings: RoomSettings;

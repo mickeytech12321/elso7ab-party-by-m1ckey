@@ -65,9 +65,13 @@ export function LobbyView({
                 {player.id === state.hostId && <span className="chip ms-2 border-amber/50 text-xs text-amber">👑 {t('lobby.host')}</span>}
                 {player.isBot && <span className="chip ms-2 text-xs">🤖</span>}
               </span>
-              <span className={`chip text-xs ${player.ready ? 'border-teal/50 text-teal' : 'text-muted'}`}>
-                {player.connected ? (player.ready ? `✅ ${t('lobby.readyState')}` : t('lobby.waitingState')) : t('lobby.disconnected')}
-              </span>
+              {player.status === 'waiting' ? (
+                <span className="chip border-amber/50 text-xs text-amber">⏳ {t('game.waitingBadge')}</span>
+              ) : (
+                <span className={`chip text-xs ${player.ready ? 'border-teal/50 text-teal' : 'text-muted'}`}>
+                  {player.connected ? (player.ready ? `✅ ${t('lobby.readyState')}` : t('lobby.waitingState')) : t('lobby.disconnected')}
+                </span>
+              )}
             </li>
           ))}
         </ul>

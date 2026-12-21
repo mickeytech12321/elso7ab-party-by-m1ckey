@@ -218,6 +218,7 @@ interface MockPlayer {
   connected: boolean;
   ready: boolean;
   score: number;
+  status: 'active' | 'waiting';
 }
 
 interface MockRoom {
@@ -308,6 +309,7 @@ export class MockTransport implements RealtimeTransport {
       connected: true,
       ready: false,
       score: 0,
+      status: 'active',
     };
     const players: MockPlayer[] = [self];
     let hostId = SELF_ID;
@@ -353,6 +355,7 @@ export class MockTransport implements RealtimeTransport {
       connected: true,
       ready: false,
       score: 0,
+      status: 'active',
     };
   }
 
@@ -747,6 +750,7 @@ export class MockTransport implements RealtimeTransport {
         connected: p.connected,
         ready: p.ready,
         score: p.score,
+        status: p.status,
         submitted:
           room.settings.mode === 'autobus'
             ? Object.values(room.autobusAnswers[p.id] ?? {}).some((v) => isFilled(v))

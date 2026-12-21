@@ -75,6 +75,15 @@ export function RevealView({
                     const answer = result?.answers?.[cat.id] ?? '';
                     const verdict = result?.verdicts?.[cat.id] ?? 'empty';
                     const valid = verdict === 'unique' || verdict === 'duplicate';
+                    if (player.status === 'waiting') {
+                      return (
+                        <li key={player.id} className="flex items-center gap-2.5 rounded-xl bg-card2/70 px-3 py-2">
+                          <Avatar name={player.displayName} hue={player.hue} size={30} />
+                          <span className="w-24 shrink-0 truncate text-sm font-bold text-muted">{player.displayName}</span>
+                          <span className="chip border-amber/50 text-xs text-amber">⏳ {t('game.waitingBadge')}</span>
+                        </li>
+                      );
+                    }
                     return (
                       <li key={player.id} className="flex items-center gap-2.5 rounded-xl bg-card2/70 px-3 py-2">
                         <Avatar name={player.displayName} hue={player.hue} size={30} />
@@ -109,6 +118,15 @@ export function RevealView({
             {state.players.map((player) => {
               const result = reveal.results[player.id];
               const correct = result?.correct === true;
+              if (player.status === 'waiting') {
+                return (
+                  <li key={player.id} className="flex items-center gap-2.5 rounded-xl bg-card2/70 px-3 py-2.5">
+                    <Avatar name={player.displayName} hue={player.hue} size={34} />
+                    <span className="w-24 shrink-0 truncate text-sm font-bold text-muted">{player.displayName}</span>
+                    <span className="chip border-amber/50 text-xs text-amber">⏳ {t('game.waitingBadge')}</span>
+                  </li>
+                );
+              }
               return (
                 <li key={player.id} className="flex items-center gap-2.5 rounded-xl bg-card2/70 px-3 py-2.5">
                   <Avatar name={player.displayName} hue={player.hue} size={34} />
@@ -146,6 +164,7 @@ export function RevealView({
           score: entry.score,
           hue: playerById.get(entry.playerId)?.hue,
           delta: reveal.results[entry.playerId]?.points,
+          waiting: playerById.get(entry.playerId)?.status === 'waiting',
         }))}
       />
 

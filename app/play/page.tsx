@@ -16,6 +16,7 @@ import { AutobusRoundView } from '@/components/play/AutobusRoundView';
 import { TriviaRoundView } from '@/components/play/TriviaRoundView';
 import { RevealView } from '@/components/play/RevealView';
 import { ResultsView } from '@/components/play/ResultsView';
+import { WaitingView } from '@/components/play/WaitingView';
 
 type Screen = 'entry' | 'room' | 'full' | 'closed';
 
@@ -41,6 +42,9 @@ function PlayInner() {
   const [error, setError] = useState<string | null>(null);
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [closedReason, setClosedReason] = useState<string>('');
+  const [joinPhase, setJoinPhase] = useState<string | null>(null);
+  const [justJoined, setJustJoined] = useState(false);
+  const prevStatusRef = useRef<string | null>(null);
 
   const transportRef = useRef<RealtimeTransport | null>(null);
   const [transport, setTransport] = useState<RealtimeTransport | null>(null);
@@ -241,6 +245,33 @@ function PlayInner() {
     void attemptJoin(saved, true);
   }, [configured, loading, user, attemptJoin]);
 
+  // Celebrate the waiting -> active transition when the next round starts.
+  useEffect(() => {
+    const self = roomState?.players.find((p) => p.id === roomState.selfId);
+    const status = self?.status ?? null;
+    if (prevStatusRef.current === 'waiting' && status === 'active') {
+      setJustJoined(true);
+      const id = window.setTimeout(() => setJustJoined(false), 5000);
+      prevStatusRef.current = status;
+      return () => window.clearTimeout(id);
+    }
+    prevStatusRef.current = status;
+  }, [roomState]);
+
+  // Hint on the join tab when the typed code belongs to a match in progress.
+  useEffect(() => {
+    if (tab !== 'join' || screen !== 'entry') return;
+    const code = normalizeRoomCode(joinCode);
+    if (!isValidRoomCode(code)) { setJoinPhase(null); return; }
+    let alive = true;
+    const id = window.setTimeout(() => {
+      getTransport().checkRoom(code)
+        .then((check) => { if (alive) setJoinPhase(check.phase); })
+        .catch(() => { if (alive) setJoinPhase(null); });
+    }, 400);
+    return () => { alive = false; window.clearTimeout(id); };
+  }, [tab, screen, joinCode, getTransport]);
+
   if (configured && loading) {
     return (
       <main className="mx-auto max-w-2xl px-4 py-16 text-center">
@@ -290,9 +321,19 @@ function PlayInner() {
   }
 
   if (screen === 'room' && roomState && transport) {
+    const selfPlayer = roomState.players.find((p) => p.id === roomState.selfId);
+    const selfWaiting = selfPlayer?.status === 'waiting';
     return (
       <main className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
-        {roomState.phase === 'lobby' && (
+        {justJoined && !selfWaiting && (
+          <p data-testid="joined-play-banner" className="animate-pop mb-4 rounded-2xl bg-teal/15 px-4 py-3 text-center text-lg font-black text-teal">
+            {t('game.joinedPlay')}
+          </p>
+        )}
+        {selfWaiting && roomState.phase !== 'lobby' && roomState.phase !== 'closed' && (
+          <WaitingView state={roomState} onLeave={leaveRoom} />
+        )}
+        {!selfWaiting && roomState.phase === 'lobby' && (
           <LobbyView
             state={roomState}
             content={content}
@@ -302,20 +343,20 @@ function PlayInner() {
             onLeave={leaveRoom}
           />
         )}
-        {(roomState.phase === 'playing' || roomState.phase === 'grace') && roomState.settings.mode === 'autobus' && (
+        {!selfWaiting && (roomState.phase === 'playing' || roomState.phase === 'grace') && roomState.settings.mode === 'autobus' && (
           <AutobusRoundView
             state={roomState}
             onSubmitAnswers={(answers) => transport.send({ type: 'submit-answers', payload: { answers } })}
             onPressComplete={() => transport.send({ type: 'press-complete', payload: {} })}
           />
         )}
-        {roomState.phase === 'playing' && roomState.settings.mode === 'trivia' && (
+        {!selfWaiting && roomState.phase === 'playing' && roomState.settings.mode === 'trivia' && (
           <TriviaRoundView
             state={roomState}
             onSubmit={(answer, wager) => transport.send({ type: 'submit-answer', payload: { answer, wager } })}
           />
         )}
-        {roomState.phase === 'reveal' && (
+        {!selfWaiting && roomState.phase === 'reveal' && (
           <RevealView
             state={roomState}
             onOverride={(playerId, categoryId, valid) =>
@@ -323,7 +364,7 @@ function PlayInner() {
             onNextRound={() => transport.send({ type: 'next-round', payload: {} })}
           />
         )}
-        {roomState.phase === 'finished' && (
+        {!selfWaiting && roomState.phase === 'finished' && (
           <ResultsView
             state={roomState}
             onRematch={() => transport.send({ type: 'rematch', payload: {} })}
@@ -414,6 +455,11 @@ function PlayInner() {
               autoCapitalize="characters"
             />
             <p className="mt-1.5 text-sm font-semibold text-muted">{t('play.codeHint')}</p>
+            {joinPhase && joinPhase !== 'lobby' && joinPhase !== 'closed' && (
+              <p data-testid="join-mid-match-hint" className="animate-pop mt-3 rounded-2xl bg-amber/10 px-4 py-2.5 text-center font-bold text-amber">
+                ⏳ {t('play.joinMidMatch')}
+              </p>
+            )}
             <button
               type="button"
               data-testid="join-room"

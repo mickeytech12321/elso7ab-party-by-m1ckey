@@ -225,6 +225,14 @@ export class PartyRoom {
     this.room = null;
     this.ctx.blockConcurrencyWhile(async () => {
       this.room = (await this.ctx.storage.get('room')) || null;
+      // Normalize rooms stored before the waiting-player fields existed.
+      if (this.room) {
+        for (const p of Object.values(this.room.players || {})) {
+          if (!p.status) p.status = 'active';
+          if (p.activeFromRound === undefined) p.activeFromRound = 1;
+          if (p.playedMatch === undefined) p.playedMatch = this.room.phase !== 'lobby';
+        }
+      }
     });
   }
 
@@ -285,15 +293,17 @@ export class PartyRoom {
     return {
       id, displayName: cleanName(displayName), hue: hueFromId(id),
       connected: false, ready: false, score: 0, left: false,
+      status: 'active', activeFromRound: 1, playedMatch: false,
     };
   }
 
   info() {
     if (!this.room) return Response.json({ exists: false }, { status: 404 });
     const count = Object.values(this.room.players).filter((p) => !p.left).length;
+    const waitingCount = Object.values(this.room.players).filter((p) => !p.left && p.status === 'waiting').length;
     return Response.json({
       code: this.room.code, exists: true, phase: this.room.phase,
-      playerCount: count, maxPlayers: MAX_PLAYERS,
+      playerCount: count, waitingCount, maxPlayers: MAX_PLAYERS,
       full: count >= MAX_PLAYERS, settings: this.room.settings,
     });
   }
@@ -381,13 +391,15 @@ export class PartyRoom {
         ws.close(4409, 'ROOM_FULL');
         return;
       }
-      if (room.phase !== 'lobby') {
-        this.sendError(ws, 'BAD_PHASE', 'Match already started');
-        ws.close(4409, 'BAD_PHASE');
-        return;
-      }
       const profileName = await loadProfileName(this.env, playerId);
-      room.players[playerId] = this.newPlayer(playerId, cleanName(msg.payload.displayName, profileName));
+      const joined = this.newPlayer(playerId, cleanName(msg.payload.displayName, profileName));
+      if (room.phase !== 'lobby') {
+        // Late join: enter the party as a waiting player and become active
+        // from the next round (or the rematch if the match already finished).
+        joined.status = 'waiting';
+        joined.activeFromRound = room.phase === 'finished' ? room.totalRounds + 1 : room.roundIndex + 1;
+      }
+      room.players[playerId] = joined;
       room.playerOrder.push(playerId);
     } else {
       if (existing.left && room.phase !== 'lobby') {
@@ -470,7 +482,12 @@ export class PartyRoom {
     room.usedLetters = [];
     room.matchWritePending = false;
     room.matchWriteAttempts = 0;
-    for (const p of Object.values(room.players)) { p.score = 0; p.ready = false; }
+    for (const p of Object.values(room.players)) {
+      p.score = 0; p.ready = false;
+      // A fresh match (or rematch) activates everyone, including players
+      // who were waiting through the previous match's final round.
+      p.status = 'active'; p.activeFromRound = 1; p.playedMatch = false;
+    }
     if (s.mode === 'autobus') {
       room.categories = (pack.categories || []).map((c) => ({ id: c.id, name: c.name, emoji: c.emoji }));
       if (!room.categories.length) throw new Error('pack has no categories');
@@ -489,6 +506,11 @@ export class PartyRoom {
   startRound(index) {
     const room = this.room;
     room.roundIndex = index;
+    // Activate late joiners whose first playable round has arrived.
+    for (const p of Object.values(room.players)) {
+      if (p.status === 'waiting' && (p.activeFromRound || 1) <= index) p.status = 'active';
+      if (p.status === 'active') p.playedMatch = true;
+    }
     room.submissions = {};
     room.overrides = {};
     room.roundResults = null;
@@ -510,6 +532,7 @@ export class PartyRoom {
     const room = this.room;
     if (room.phase !== 'playing' && room.phase !== 'grace') return;
     if (room.settings.mode !== 'autobus') return;
+    if (room.players[playerId]?.status !== 'active') return; // waiting players spectate this round
     const answers = {};
     const raw = payload.answers || {};
     for (const c of room.categories) {
@@ -525,6 +548,9 @@ export class PartyRoom {
     if (room.phase !== 'playing' || room.settings.mode !== 'autobus') {
       return this.sendError(ws, 'BAD_PHASE', 'Cannot press complete now');
     }
+    if (room.players[playerId]?.status !== 'active') {
+      return this.sendError(ws, 'BAD_PHASE', 'Waiting players join next round');
+    }
     const sub = room.submissions[playerId];
     const complete = sub && room.categories.every((c) => isFilled(sub.answers[c.id] || ''));
     if (!complete) return this.sendError(ws, 'INVALID_MESSAGE', 'Fill every category first');
@@ -539,6 +565,7 @@ export class PartyRoom {
   async onSubmitAnswer(playerId, payload) {
     const room = this.room;
     if (room.phase !== 'playing' || room.settings.mode !== 'trivia') return;
+    if (room.players[playerId]?.status !== 'active') return; // waiting players spectate this question
     const wager = room.settings.wagerEnabled ? clampInt(payload.wager, 1, 10, 1) : 1;
     room.submissions[playerId] = { answer: String(payload.answer || '').slice(0, 200), wager };
     await this.save();
@@ -549,7 +576,7 @@ export class PartyRoom {
   maybeEarlyReveal() {
     const room = this.room;
     if (!room || room.phase !== 'playing' || room.settings.mode !== 'trivia') return;
-    const active = Object.values(room.players).filter((p) => !p.left);
+    const active = Object.values(room.players).filter((p) => !p.left && p.status === 'active');
     const connected = active.filter((p) => p.connected);
     if (connected.length && connected.every((p) => room.submissions[p.id])) {
       this.reveal();
@@ -560,7 +587,8 @@ export class PartyRoom {
   computeAutobusResults() {
     const room = this.room;
     const results = {};
-    const players = Object.values(room.players);
+    // Waiting players spectate: no answers, no verdicts, no points this round.
+    const players = Object.values(room.players).filter((p) => p.status === 'active');
     for (const p of players) {
       const sub = room.submissions[p.id];
       results[p.id] = {
@@ -600,7 +628,7 @@ export class PartyRoom {
     const room = this.room;
     const q = room.questions[room.roundIndex - 1];
     const results = {};
-    for (const p of Object.values(room.players)) {
+    for (const p of Object.values(room.players).filter((x) => x.status === 'active')) {
       const sub = room.submissions[p.id];
       const ov = (room.overrides[p.id] || {}).correct;
       if (!sub) {
@@ -647,6 +675,7 @@ export class PartyRoom {
     if (room.phase !== 'reveal') return this.sendError(ws, 'BAD_PHASE', 'Overrides happen at reveal');
     const target = payload.playerId;
     if (!room.players[target]) return this.sendError(ws, 'INVALID_MESSAGE', 'Unknown player');
+    if (room.players[target].status !== 'active') return this.sendError(ws, 'INVALID_MESSAGE', 'Player is waiting for the next round');
     room.overrides[target] = room.overrides[target] || {};
     if (room.settings.mode === 'autobus') {
       if (!payload.categoryId) return this.sendError(ws, 'INVALID_MESSAGE', 'categoryId required');
@@ -685,8 +714,10 @@ export class PartyRoom {
 
   async finishMatch() {
     const room = this.room;
+    // The winner comes from players who actually played this match; a
+    // waiting player who never got a round cannot win it.
     const ranked = [...room.playerOrder]
-      .map((id) => room.players[id]).filter(Boolean)
+      .map((id) => room.players[id]).filter((p) => p && p.playedMatch)
       .sort((a, b) => b.score - a.score);
     room.winnerId = ranked.length ? ranked[0].id : null;
     room.phase = 'finished';
@@ -704,8 +735,10 @@ export class PartyRoom {
     if (!room.matchWritePending) return;
     room.matchWriteAttempts++;
     try {
+      // Only players who played at least one round get a match row;
+      // waiting players who never entered play are not counted.
       const ranked = [...room.playerOrder]
-        .map((id) => room.players[id]).filter(Boolean)
+        .map((id) => room.players[id]).filter((p) => p && p.playedMatch)
         .sort((a, b) => b.score - a.score);
       await sbUpsert(this.env, 'party_matches', [{
         id: room.matchId,
@@ -830,6 +863,7 @@ export class PartyRoom {
     const players = room.playerOrder.map((id) => room.players[id]).filter(Boolean).map((p) => ({
       id: p.id, displayName: p.displayName, hue: p.hue, isBot: false,
       connected: p.connected, ready: p.ready, score: p.score,
+      status: p.status || 'active',
       submitted: this.hasSubmitted(p.id),
     }));
     const round = {
@@ -853,6 +887,7 @@ export class PartyRoom {
       hostId: room.hostId,
       selfId,
       players,
+      waitingCount: players.filter((p) => p.status === 'waiting').length,
       settings: room.settings,
       round,
       matchId: room.matchId,

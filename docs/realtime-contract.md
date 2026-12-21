@@ -110,6 +110,7 @@ Rules:
 - Host leaves → room closes (`phase: 'closed'`, reason `host-left`) per Mickey's standing rule for party rooms. Non-host leaves → seat removed in lobby; during a match the player is marked disconnected/left and their submitted answers stand.
 - Match end: DO writes `party_matches` + `party_match_players` to Supabase idempotently by `matchId`, then broadcasts `finished`.
 - Capacity: there is no visible queue. If admission fails with `ROOM_FULL`/`SERVICE_BUSY`, the client keeps the play screen open, retries in the background, and offers solo/local meanwhile.
+- Late joins: a new player who joins after the match started is admitted with `status: 'waiting'` (the 12-player cap counts waiting players). Waiting players receive state snapshots and spectate (round progress, standings) but cannot submit answers, press complete, or be host-overridden, and they never block trivia early reveal. At the next round boundary (next Autobus letter / next trivia question) they become `active` automatically with score 0; joining during the final round keeps them waiting through the results, and they become active in the rematch. Only players who played at least one round get a `party_match_players` row and can win the match. Reconnecting restores the same status (waiting stays waiting until its round arrives).
 
 ## Supabase tables (project tggilftggqetcxiadxwd)
 

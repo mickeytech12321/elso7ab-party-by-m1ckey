@@ -1,14 +1,20 @@
-# .gitignore for Elso7ab Party
-
+# dependencies
 node_modules/
+
+# Next.js build output
 .next/
+out/
+.vercel/**
+
+# local env files (keep the example committed)
 .env*
+!.env.example
+
+# misc
 *.log
 .DS_Store
-
-# Environment examples (commit a sample, keep real secrets out)
-.env.example
-
-# Next.js build artifacts
-.vercel/**
+tsconfig.tsbuildinfo
 /*.tgz
+
+# generated PWA icons (scripts/generate-icons.mjs)
+public/icons/*.png

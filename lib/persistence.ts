@@ -1,119 +1,144 @@
 /**
- * Persistence stubs.
- * In production, these will talk to Supabase.
- * For now, they use localStorage so the app works offline/demo.
- * Each function is marked // TODO(backend): Supabase to guide the backend integration.
+ * Local persistence (solo bests, local match history) + Supabase stats reads.
+ * Online match results are written by the Worker into party_matches /
+ * party_match_players; the profile page reads them from there.
  */
 
-// TODO(backend): Supabase — replace localStorage with Supabase tables
-export async function saveMatchResult(result: {
-  roomId: string
-  mode: 'autobus' | 'trivia'
-  finalScores: Record<string, number>
-  durationMs: number
-  players: Array<{ id: string; name: string; hue: number; isBot: boolean }>
-}): Promise<void> {
-  // Demo: save to localStorage
+import { getSupabase } from '@/lib/supabase';
+import type { ModeId } from '@/lib/types';
+
+export interface SoloBest {
+  mode: ModeId;
+  packId: string;
+  score: number;
+  rounds: number;
+  at: number;
+}
+
+export interface LocalMatchRecord {
+  matchId: string;
+  mode: ModeId;
+  packId: string;
+  finishedAt: number;
+  players: Array<{ id: string; displayName: string; score: number; isWinner: boolean }>;
+  winnerId: string;
+  context: 'solo' | 'local' | 'online-mock';
+}
+
+const BESTS_KEY = 'elso7ab-solo-bests';
+const MATCHES_KEY = 'elso7ab-local-matches';
+const NAME_KEY = 'elso7ab-display-name';
+
+function readJson<T>(key: string, fallback: T): T {
   try {
-    const key = `elso7ab-match-${result.roomId}`
-    const stored = JSON.stringify(result)
-    localStorage.setItem(key, stored)
-    console.log('Match result saved (localStorage demo)', key)
-  } catch (e) {
-    console.warn('Could not save match result', e)
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
   }
 }
 
-// TODO(backend): Supabase — replace localStorage with Supabase player profiles table
-export async function loadPlayerStats(playerId: string): Promise<{
-  totalGames: number
-  gamesWon: number
-  bestScore: number
-  totalRounds: number
-}> {
-  // Demo: load from localStorage
+function writeJson(key: string, value: unknown): void {
   try {
-    const key = `elso7ab-stats-${playerId}`
-    const stored = localStorage.getItem(key)
-    if (stored) {
-      return JSON.parse(stored)
-    }
-    // Return defaults
-    return { totalGames: 0, gamesWon: 0, bestScore: 0, totalRounds: 0 }
-  } catch (e) {
-    console.warn('Could not load player stats', e)
-    return { totalGames: 0, gamesWon: 0, bestScore: 0, totalRounds: 0 }
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // storage full/unavailable — non-fatal
   }
 }
 
-// TODO(backend): Supabase — replace localStorage with Supabase rooms table
-export async function createRoomRecord(roomId: string, mode: 'autobus' | 'trivia', playerCount: number, settings: any): Promise<void> {
-  // Demo: save to localStorage
+export function loadSoloBests(): SoloBest[] {
+  if (typeof window === 'undefined') return [];
+  return readJson<SoloBest[]>(BESTS_KEY, []);
+}
+
+export function soloBestFor(mode: ModeId, packId: string): SoloBest | null {
+  return loadSoloBests().find((b) => b.mode === mode && b.packId === packId) ?? null;
+}
+
+/** Save a solo score; returns true when it is a new personal best. */
+export function saveSoloScore(mode: ModeId, packId: string, score: number, rounds: number): boolean {
+  const bests = loadSoloBests();
+  const existing = bests.find((b) => b.mode === mode && b.packId === packId);
+  if (existing && existing.score >= score) return false;
+  const next = bests.filter((b) => !(b.mode === mode && b.packId === packId));
+  next.push({ mode, packId, score, rounds, at: Date.now() });
+  writeJson(BESTS_KEY, next);
+  return true;
+}
+
+export function saveLocalMatch(record: LocalMatchRecord): void {
+  const matches = readJson<LocalMatchRecord[]>(MATCHES_KEY, []);
+  matches.unshift(record);
+  writeJson(MATCHES_KEY, matches.slice(0, 30));
+}
+
+export function loadLocalMatches(): LocalMatchRecord[] {
+  if (typeof window === 'undefined') return [];
+  return readJson<LocalMatchRecord[]>(MATCHES_KEY, []);
+}
+
+export function loadDisplayName(): string {
+  if (typeof window === 'undefined') return '';
   try {
-    const key = `elso7ab-room-${roomId}`
-    const record = { roomId, mode, playerCount, settings, createdAt: Date.now() }
-    localStorage.setItem(key, JSON.stringify(record))
-    console.log('Room record saved (localStorage demo)', key)
-  } catch (e) {
-    console.warn('Could not create room record', e)
+    return window.localStorage.getItem(NAME_KEY) ?? '';
+  } catch {
+    return '';
   }
 }
 
-// TODO(backend): Supabase — replace localStorage with Supabase player stats
-export async function updatePlayerStats(playerId: string, stats: Partial<{
-  totalGames: number
-  gamesWon: number
-  bestScore: number
-  totalRounds: number
-}>): Promise<void> {
-  // Demo: update localStorage
+export function saveDisplayName(name: string): void {
   try {
-    const existing = await loadPlayerStats(playerId)
-    const updated = {
-      totalGames: (existing.totalGames || 0) + (stats.totalGames || 0),
-      gamesWon: (existing.gamesWon || 0) + (stats.gamesWon || 0),
-      bestScore: Math.max(existing.bestScore || 0, stats.bestScore || 0),
-      totalRounds: (existing.totalRounds || 0) + (stats.totalRounds || 0),
-    }
-    const key = `elso7ab-stats-${playerId}`
-    localStorage.setItem(key, JSON.stringify(updated))
-    console.log('Player stats updated (localStorage demo)', key)
-  } catch (e) {
-    console.warn('Could not update player stats', e)
+    window.localStorage.setItem(NAME_KEY, name);
+  } catch {
+    // ignore
   }
 }
 
-// TODO(backend): Supabase — these functions will query Supabase for
-// room history, player leaderboards, match analytics, etc.
-export async function loadRoomHistory(roomId: string): Promise<Array<{
-  roomId: string
-  mode: 'autobus' | 'trivia'
-  players: number
-  winnerId: string
-  finalScores: Record<string, number>
-  createdAt: number
-}>>> {
-  // Demo: return empty array
-  return []
+export interface OnlineStats {
+  games: number;
+  wins: number;
+  bestScore: number;
+  recent: Array<{
+    matchId: string;
+    mode: string;
+    packId: string;
+    score: number;
+    rank: number;
+    isWinner: boolean;
+    finishedAt: string | null;
+  }>;
 }
 
-export async function loadLeaderboard(mode: 'autobus' | 'trivia', limit: number = 10): Promise<Array<{
-  playerId: string
-  displayName: string
-  totalGames: number
-  gamesWon: number
-  avgScore: number
-}>>> {
-  // Demo: return empty leaderboard
-  return []
-}
-
-// Export a combined persistence module for easy importing
-export const persistence = {
-  saveMatchResult,
-  loadPlayerStats,
-  createRoomRecord,
-  updatePlayerStats,
-  loadRoomHistory,
-  loadLeaderboard,
+export async function loadOnlineStats(userId: string): Promise<OnlineStats> {
+  const empty: OnlineStats = { games: 0, wins: 0, bestScore: 0, recent: [] };
+  const supabase = getSupabase();
+  if (!supabase) return empty;
+  const { data, error } = await supabase
+    .from('party_match_players')
+    .select('match_id, score, rank, is_winner, party_matches(mode, pack_id, finished_at)')
+    .eq('player_id', userId)
+    .order('match_id', { ascending: false })
+    .limit(50);
+  if (error || !data) return empty;
+  const rows = data as Array<Record<string, unknown>>;
+  const recent = rows.map((row) => {
+    const match = (typeof row.party_matches === 'object' && row.party_matches !== null
+      ? (row.party_matches as Record<string, unknown>)
+      : {}) as Record<string, unknown>;
+    return {
+      matchId: String(row.match_id ?? ''),
+      mode: String(match.mode ?? ''),
+      packId: String(match.pack_id ?? ''),
+      score: Number(row.score ?? 0),
+      rank: Number(row.rank ?? 0),
+      isWinner: row.is_winner === true,
+      finishedAt: typeof match.finished_at === 'string' ? match.finished_at : null,
+    };
+  }).sort((a, b) => String(b.finishedAt ?? '').localeCompare(String(a.finishedAt ?? '')));
+  return {
+    games: rows.length,
+    wins: rows.filter((r) => r.is_winner === true).length,
+    bestScore: rows.reduce((max, r) => Math.max(max, Number(r.score ?? 0)), 0),
+    recent: recent.slice(0, 10),
+  };
 }

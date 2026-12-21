@@ -1,111 +1,128 @@
-/* Navbar component for Elso7ab Party.
- * Contains:
- * - Logo (full lockup, links to home)
- * - Nav links (الأوضاع، إزاي تلعب، الباكات)
- * - EN/AR toggle button
- * - Primary CTA (العب دلوقti) — for landing only, hides on /play
- *
- * The toggle switches the <html dir> attribute and a small
- * class-based styling hook so all components can react to `dir="ltr"` / `dir="rtl"`.
- */
-
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import { useLang } from '@/lib/i18n';
+import { useAuth } from '@/lib/auth-context';
 import { LogoFull } from '@/components/shared/Logo';
 
-/** The current UI language. Persists in localStorage. */
-const STORAGE_KEY = 'elso7ab-lang';
+export function Navbar() {
+  const { t, lang, toggleLang } = useLang();
+  const { user, signOut } = useAuth();
+  const pathname = usePathname();
+  const [menuOpen, setMenuOpen] = useState(false);
 
-export function useLang(): ['ar' | 'en', (lang: 'ar' | 'en') => void] {
-  const [lang, setLang] = useState<'ar' | 'en'>(() => {
-    const stored = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : 'ar';
-    return stored === 'en' ? 'en' : 'ar';
-  });
-
-  useEffect(() => {
-    const root = document.documentElement;
-    root.setAttribute('dir', lang === 'ar' ? 'rtl' : 'ltr');
-    root.setAttribute('lang', lang);
-    localStorage.setItem(STORAGE_KEY, lang);
-    setLang(lang);
-  }, [lang]);
-
-  const toggle = (newLang: 'ar' | 'en') => setLang(newLang);
-
-  return [lang, toggle];
-}
-
-export interface NavLink {
-  id: string;
-  href: string;
-  label: string;
-}
-
-export function Navbar({
-  showCTA = false,
-}: { showCTA?: boolean } = {}) {
-  const [lang, toggleLang] = useLang();
-
-  const links: NavLink[] = [
-    { id: 'nav-home', href: '/', label: 'الأوضاع' },
-    { id: 'nav-how-to', href: '/how-to-play', label: 'ezay tela3' },
-    { id: 'nav-packs', href: '/', label: 'الباكات' },
+  const links = [
+    { id: 'modes', href: '/#modes', label: t('nav.modes') },
+    { id: 'how', href: '/how-to-play', label: t('nav.how') },
+    { id: 'packs', href: '/#packs', label: t('nav.packs') },
+    { id: 'solo', href: '/solo', label: t('nav.solo') },
+    { id: 'local', href: '/local', label: t('nav.local') },
   ];
 
+  const isActive = (href: string) => href !== '/#modes' && href !== '/#packs' && pathname === href;
+
   return (
-    <nav
-      className="border-b border-gray-700/40 bg-gray-900/80 backdrop-blur-md fixed top-0 left-0 right-0 z-50"
-      style={{ backgroundColor: 'rgba(10, 14, 26, 0.8)' }}
-    >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between">
-        <LogoFull size={48} />
+    <header className="fixed inset-x-0 top-0 z-50 border-b border-line/70 bg-bg/85 backdrop-blur-md">
+      <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+        <Link href="/" aria-label="الصحاب Party" onClick={() => setMenuOpen(false)}>
+          <LogoFull iconSize={46} />
+        </Link>
 
-        {/* Desktop nav links (show on larger screens) */}
-        <div className="hidden sm:block gap-8">
-          {links.map((l) => (
-            <a
-              key={l.href}
-              href={l.href}
-              className={`text-gray-400 hover:text-teal-400 transition-colors font-medium ${showCTA && l.label === 'العب دلوقتي' ? 'text-white font-bold' : ''}`}
+        <nav className="hidden items-center gap-6 md:flex" aria-label="Main">
+          {links.map((link) => (
+            <Link
+              key={link.id}
+              href={link.href}
+              className={`font-bold transition-colors ${isActive(link.href) ? 'text-teal' : 'text-muted hover:text-ink'}`}
             >
-              {l.label}
-            </a>
+              {link.label}
+            </Link>
           ))}
-        </div>
+        </nav>
 
-        {/* Mobile nav + toggle (always visible) */}
-        <div className="flex items-center gap-3">
-          {/* EN/AR toggle */}
+        <div className="flex items-center gap-2">
           <button
-            onClick={() => toggleLang(lang === 'ar' ? 'en' : 'ar')}
-            className={`px-3 py-1.5 text-sm text-gray-300 bg-gray-800 rounded-full hover:bg-gray-700 transition-colors ${lang === 'ar' ? 'rtl' : 'ltr'}`}
-            aria-label={lang === 'ar' ? 'Switch to English' : 'Switch to Arabic'}
+            type="button"
+            data-testid="lang-toggle"
+            onClick={toggleLang}
+            aria-label={lang === 'ar' ? 'Switch to English' : 'التبديل للعربية'}
+            className="chip min-h-[44px] px-3.5 hover:border-teal/60"
           >
-            {lang === 'ar' ? 'EN' : 'AR'}
+            {lang === 'ar' ? 'EN' : 'عربي'}
           </button>
-
-          {/* CTA button (only on landing) */}
-          {showCTA && (
-            <button
-              onClick={() => window.location.href = '/play'}
-              className={`px-4 py-2 bg-teal-600 text-white rounded-full hover:bg-teal-400 transition-colors font-semibold flex items-center gap-2`}
-            >
-              العب دلوقتي
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={2}
-              >
-                <path d="M5 12h14M12 5l7 7-7 7" />
-              </svg>
-            </button>
+          {user ? (
+            <>
+              <Link href="/profile" className="btn-ghost hidden min-h-[44px] px-4 py-2 sm:inline-flex">
+                {t('nav.profile')}
+              </Link>
+              <button type="button" onClick={() => void signOut()} className="btn-ghost hidden min-h-[44px] px-4 py-2 sm:inline-flex">
+                {t('nav.logout')}
+              </button>
+            </>
+          ) : (
+            <Link href="/login" className="btn-ghost hidden min-h-[44px] px-4 py-2 sm:inline-flex">
+              {t('nav.login')}
+            </Link>
           )}
+          <Link href="/play" className="btn-primary hidden min-h-[44px] px-5 py-2 sm:inline-flex">
+            {t('nav.playNow')}
+          </Link>
+          <button
+            type="button"
+            aria-label={t('nav.menu')}
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((v) => !v)}
+            className="chip min-h-[44px] min-w-[44px] justify-center md:hidden"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+              {menuOpen ? <path d="M6 6l12 12M18 6L6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}
+            </svg>
+          </button>
         </div>
       </div>
-    </nav>
+
+      {menuOpen && (
+        <nav className="border-t border-line/70 bg-bg/95 px-4 py-3 md:hidden" aria-label="Mobile">
+          <div className="flex flex-col gap-1">
+            {links.map((link) => (
+              <Link
+                key={link.id}
+                href={link.href}
+                onClick={() => setMenuOpen(false)}
+                className="rounded-xl px-3 py-3 font-bold text-ink hover:bg-card2"
+              >
+                {link.label}
+              </Link>
+            ))}
+            {user ? (
+              <>
+                <Link href="/profile" onClick={() => setMenuOpen(false)} className="rounded-xl px-3 py-3 font-bold text-ink hover:bg-card2">
+                  {t('nav.profile')}
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void signOut();
+                  }}
+                  className="rounded-xl px-3 py-3 text-start font-bold text-coral hover:bg-card2"
+                >
+                  {t('nav.logout')}
+                </button>
+              </>
+            ) : (
+              <Link href="/login" onClick={() => setMenuOpen(false)} className="rounded-xl px-3 py-3 font-bold text-ink hover:bg-card2">
+                {t('nav.login')}
+              </Link>
+            )}
+            <Link href="/play" onClick={() => setMenuOpen(false)} className="btn-primary mt-2">
+              {t('nav.playNow')}
+            </Link>
+          </div>
+        </nav>
+      )}
+    </header>
   );
 }

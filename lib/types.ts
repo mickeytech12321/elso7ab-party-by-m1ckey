@@ -1,12 +1,12 @@
 /**
- * Shared domain types for the whole platform.
- * Everything the UI, the engines and the (future) backend all agree on.
+ * Shared domain types for Elso7ab Party.
+ * Content types are used by the bundled seed data and by the Supabase
+ * party_packs / party_questions mapping in lib/content.ts.
  */
 
 export type Lang = 'ar' | 'en';
 
-/** Mode ids. Adding a mode = add an id here, a data pack kind, and a route. */
-export type ModeId = 'autobus' | 'trivia' | 'impostor' | 'drawguess' | 'wordchain';
+export type ModeId = 'autobus' | 'trivia';
 
 export type PackKind = 'autobus' | 'trivia';
 
@@ -50,11 +50,10 @@ export interface TriviaQuestion {
   id: string;
   /** Question text — game content stays Arabic in both UI languages. */
   q: string;
-  /** The canonical answer, shown on the reveal screen. */
+  /** Canonical answer, shown on the reveal screen. */
   a: string;
   /** Accepted variants for the write-in checker. */
   accepted: string[];
-  /** Optional flavour line revealed together with the answer. */
   hint?: string;
 }
 
@@ -68,55 +67,6 @@ export interface TriviaPack {
 }
 
 export type ContentPack = AutobusPack | TriviaPack;
-
-export interface Player {
-  id: string;
-  name: string;
-  /** Hue 0-360 used to color the avatar; stable per player. */
-  hue: number;
-  isBot: boolean;
-  isHost: boolean;
-}
-
-export interface RoomSettings {
-  modeId: ModeId;
-  packId: string;
-  /** Autobus rounds / trivia questions. */
-  rounds: number;
-  /** Seconds for a normal Autobus round. */
-  roundSeconds: number;
-  /** Seconds per Autobus grace countdown. */
-  graceSeconds: number;
-  /** Seconds per Trivia question. */
-  triviaSeconds: number;
-  /** Trivia: wagering on/off. */
-  wagerEnabled: boolean;
-  /** Autobus: include the hard letters (ث ذ ض ظ). */
-  allLetters: boolean;
-}
-
-export interface Room {
-  code: string;
-  hostId: string;
-  settings: RoomSettings;
-  players: Player[];
-  createdAt: number;
-}
-
-/** How a game got started — drives bots, turn-taking and where scores are saved. */
-export type PlayContext = 'online-demo' | 'solo' | 'local';
-
-/** The "one game we are inside right now" record, kept in localStorage. */
-export interface ActiveSession {
-  code: string;
-  context: PlayContext;
-  settings: RoomSettings;
-  players: Player[];
-  hostId: string;
-  /** The player id that belongs to the person holding this device. */
-  selfId: string;
-  startedAt: number;
-}
 
 export const POINTS = {
   unique: 10,

@@ -1,0 +1,18 @@
+# Reference config. Actual deploys run through scripts/deploy.mjs (Cloudflare
+# connector multipart upload), which sets the same bindings + the
+# SUPABASE_SERVICE_KEY secret (fetched at deploy time, never stored here).
+name = "elso7ab-rooms"
+main = "worker.js"
+compatibility_date = "2025-06-01"
+workers_dev = true
+
+[vars]
+SUPABASE_URL = "https://tggilftggqetcxiadxwd.supabase.co"
+
+[[durable_objects.bindings]]
+name = "PARTY_ROOM"
+class_name = "PartyRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PartyRoom"]

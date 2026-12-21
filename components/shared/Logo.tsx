@@ -1,138 +1,77 @@
-/* Logo component for Elso7ab Party.
- * Two variants:
- * - `LogoFull` — the full lockup (icon + wordmark + by m1ckey)
- * - `LogoIcon` — just the bus icon, for favicon/PWA and tiny contexts.
- *
- * SVG is self-contained, no external assets needed.
- * Colours respect the current CSS variables (dark theme defaults).
- * `aria-label` is provided for accessibility.
+/**
+ * Elso7ab Party logo: a friendly party bus with smiling friends in the
+ * windows, confetti and a party hat. Two variants: full lockup + icon.
  */
 
-'use client';
-
-import { ReactNode } from 'react';
-
-/** Full lockup: icon + Arabic wordmark + "PARTY" + "by m1ckey" */
-export function LogoFull({
-  className,
-  size = 200,
-}: { className?: string; size?: number } = {}) {
-  const style: React.CSSProperties = {
-    width: size,
-    height: size,
-    // let fill inherit from currentColor
-  };
-
-  return (
-    <div
-      style={style}
-      className={className}
-      aria-label="Elso7ab Party — الصحاب Party"
-      role="img"
-    >
-      {/* Bus icon SVG */}
-      <svg
-        viewBox="0 0 120 120"
-        aria-hidden="true"
-        style={{ width: '100%', height: '100%' }}
-      >
-        {/* Bus body */}
-        <rect x="10" y="40" width="100" height="60" rx="12" fill="#182036" stroke="#2DD4BF" strokeWidth={2} />
-        {/* Windows with smiling faces */}
-        <g fill="#2DD4BF">
-          {/* Window 1 */}
-          <rect x="18" y="48" width="16" height="24" rx="3" />
-          <circle cx="26" cy="62" r="2" fill="#FB7185" />
-          <circle cx="28" cy="62" r="2" fill="#FB7185" />
-          {/* Window 2 */}
-          <rect x="42" y="48" width="16" height="24" rx="3" />
-          <circle cx="50" cy="62" r="2" fill="#FB7185" />
-          <circle cx="52" cy="62" r="2" fill="#FB7185" />
-          {/* Window 3 */}
-          <rect x="66" y="48" width="16" height="24" rx="3" />
-          <circle cx="74" cy="62" r="2" fill="#FB7185" />
-          <circle cx="76" cy="62" r="2" fill="#FB7185" />
-          {/* Window 4 */}
-          <rect x="90" y="48" width="16" height="24" rx="3" />
-          <circle cx="98" cy="62" r="2" fill="#FB7185" />
-          <circle cx="100" cy="62" r="2" fill="#FB7185" />
-        </g>
-        {/* Party hat on roof */}
-        <polygon
-          points="60,10 100,70 20,70"
-          fill="#FB7185"
-          stroke="#2DD4BF"
-          strokeWidth={2}
-        />
-        {/* Confetti streaks above bus */}
-        <g stroke="#FBBF24" strokeWidth={2} fill="#FBBF24">
-          <line x1="30" y1="20" x2="50" y2="8" />
-          <line x1="55" y1="25" x2="80" y2="12" />
-          <line x1="85" y1="22" x2="105" y2="9" />
-        </g>
-      </svg>
-
-      {/* Wordmark: «الصحاب» + PARTY + by m1ckey */}
-      <div style={{ marginLeft: 16, display: 'flex', flexDirection: 'column' }}>
-        <div style={{ fontFamily: '"Cairo", system-ui, sans-serif', fontWeight: 900, fontSize: '1.2rem', color: '#F3F6FF', textShadow: '0 2px 4px rgba(0,0,0,0.5)' }}>
-          &#x0627;&#x0644;&#x0639;&#x0627;&#x0644; &#x067E;&#x0634;&#x0646; &#x0644;&#x064A;&#x062F;
-        </div>
-        <div style={{ fontFamily: '"Cairo", system-ui, sans-serif', fontWeight: 700, fontSize: '0.75rem', color: '#94A3C7', marginTop: 2 }}>
-          PARTY
-        </div>
-        <div style={{ fontFamily: '"Cairo", system-ui, sans-serif', fontWeight: 400, fontSize: '0.6rem', color: '#94A3C7', marginTop: 1 }}>
-          by m1ckey
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** Icon-only variant — same bus, no wordmark. Used as favicon/PWA icon. */
-export function LogoIcon({
-  className,
-  size = 48,
-}: { className?: string; size?: number } = {}) {
+export function LogoIcon({ size = 48, className }: { size?: number; className?: string }) {
   return (
     <svg
       viewBox="0 0 120 120"
       width={size}
       height={size}
-      fill="none"
-      stroke="#2DD4BF"
-      strokeWidth={2}
-      aria-hidden="true"
+      className={className}
+      role="img"
+      aria-label="الصحاب Party"
     >
-      {/* Bus body */}
-      <rect x="10" y="40" width="100" height="60" rx="12" />
-      {/* Windows with faces */}
-      <g fill="#2DD4BF">
-        {/* Window 1 */}
-        <rect x="18" y="48" width="16" height="24" rx="3" />
-        <circle cx="26" cy="62" r="2" />
-        <circle cx="28" cy="62" r="2" />
-        {/* Window 2 */}
-        <rect x="42" y="48" width="16" height="24" rx="3" />
-        <circle cx="50" cy="62" r="2" />
-        <circle cx="52" cy="62" r="2" />
-        {/* Window 3 */}
-        <rect x="66" y="48" width="16" height="24" rx="3" />
-        <circle cx="74" cy="62" r="2" />
-        <circle cx="76" cy="62" r="2" />
-        {/* Window 4 */}
-        <rect x="90" y="48" width="16" height="24" rx="3" />
-        <circle cx="98" cy="62" r="2" />
-        <circle cx="100" cy="62" r="2" />
+      {/* confetti */}
+      <g>
+        <circle cx="18" cy="16" r="3.5" fill="#2DD4BF" />
+        <circle cx="100" cy="12" r="3" fill="#FBBF24" />
+        <rect x="86" y="22" width="7" height="3.5" rx="1.5" fill="#FB7185" transform="rotate(24 89 24)" />
+        <rect x="24" y="28" width="7" height="3.5" rx="1.5" fill="#A78BFA" transform="rotate(-18 27 30)" />
+        <circle cx="108" cy="34" r="2.5" fill="#2DD4BF" />
+        <circle cx="10" cy="40" r="2.5" fill="#FBBF24" />
       </g>
-      {/* Party hat */}
-      <polygon
-        points="60,10 100,70 20,70"
-        fill="#FB7185"
-        stroke="#2DD4BF"
-        strokeWidth={2}
-      />
+      {/* party hat */}
+      <g>
+        <polygon points="60,6 76,34 44,34" fill="#FB7185" stroke="#0A0E1A" strokeWidth="3" strokeLinejoin="round" />
+        <path d="M51 24 L69 24" stroke="#FBBF24" strokeWidth="4" strokeLinecap="round" />
+        <circle cx="60" cy="6" r="5" fill="#FBBF24" stroke="#0A0E1A" strokeWidth="3" />
+      </g>
+      {/* bus body */}
+      <rect x="12" y="36" width="96" height="58" rx="14" fill="#182036" stroke="#2DD4BF" strokeWidth="4" />
+      <rect x="12" y="72" width="96" height="8" fill="#2DD4BF" opacity="0.85" />
+      {/* windows with smiling friends */}
+      {[
+        { x: 20, skin: '#FBBF24', hair: '#0A0E1A' },
+        { x: 44, skin: '#FB7185', hair: '#7C2D12' },
+        { x: 68, skin: '#5EEAD4', hair: '#0A0E1A' },
+      ].map((w) => (
+        <g key={w.x}>
+          <rect x={w.x} y="44" width="20" height="22" rx="5" fill="#0D1326" stroke="#26304D" strokeWidth="2" />
+          <circle cx={w.x + 10} cy="55" r="6" fill={w.skin} />
+          <path d={`M${w.x + 4} 52 a6 6 0 0 1 12 0 z`} fill={w.hair} />
+          <circle cx={w.x + 7.5} cy="55" r="1.1" fill="#0A0E1A" />
+          <circle cx={w.x + 12.5} cy="55" r="1.1" fill="#0A0E1A" />
+          <path d={`M${w.x + 7} 58.5 q3 2.5 6 0`} stroke="#0A0E1A" strokeWidth="1.6" fill="none" strokeLinecap="round" />
+        </g>
+      ))}
+      {/* door window */}
+      <rect x="92" y="44" width="10" height="22" rx="4" fill="#0D1326" stroke="#26304D" strokeWidth="2" />
+      {/* headlights + smile grille */}
+      <circle cx="24" cy="86" r="3.5" fill="#FBBF24" />
+      <circle cx="96" cy="86" r="3.5" fill="#FBBF24" />
+      <path d="M48 85 q12 6 24 0" stroke="#F3F6FF" strokeWidth="3" fill="none" strokeLinecap="round" />
+      {/* wheels */}
+      <circle cx="32" cy="98" r="8" fill="#0A0E1A" stroke="#94A3C7" strokeWidth="3" />
+      <circle cx="88" cy="98" r="8" fill="#0A0E1A" stroke="#94A3C7" strokeWidth="3" />
+      <circle cx="32" cy="98" r="2.5" fill="#F3F6FF" />
+      <circle cx="88" cy="98" r="2.5" fill="#F3F6FF" />
     </svg>
   );
 }
 
-export type { LogoFull, LogoIcon };
+export function LogoFull({ iconSize = 52 }: { iconSize?: number }) {
+  return (
+    <span className="inline-flex items-center gap-2.5" role="img" aria-label="الصحاب Party by m1ckey">
+      <LogoIcon size={iconSize} />
+      <span className="flex flex-col leading-none">
+        <span className="flex items-baseline gap-1.5">
+          <span className="text-2xl font-black text-ink">الصحاب</span>
+          <span className="text-sm font-black tracking-[0.18em] text-teal">PARTY</span>
+        </span>
+        <span className="mt-1 text-[11px] font-bold tracking-wide text-muted">by m1ckey</span>
+      </span>
+    </span>
+  );
+}

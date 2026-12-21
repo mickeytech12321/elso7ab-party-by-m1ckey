@@ -1,0 +1,425 @@
+'use client';
+
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useLang } from '@/lib/i18n';
+import { useAuth } from '@/lib/auth-context';
+import { bundledContent, loadContent, type PartyContent } from '@/lib/content';
+import { DEFAULT_SETTINGS, type RoomSettings, type RoomState } from '@/lib/protocol';
+import { createTransport, TransportError, type RealtimeTransport } from '@/lib/transport';
+import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import { loadDisplayName, saveDisplayName, saveLocalMatch } from '@/lib/persistence';
+import { SettingsForm } from '@/components/play/SettingsForm';
+import { LobbyView } from '@/components/play/LobbyView';
+import { AutobusRoundView } from '@/components/play/AutobusRoundView';
+import { TriviaRoundView } from '@/components/play/TriviaRoundView';
+import { RevealView } from '@/components/play/RevealView';
+import { ResultsView } from '@/components/play/ResultsView';
+
+type Screen = 'entry' | 'room' | 'full' | 'closed';
+
+function PlayInner() {
+  const { t } = useLang();
+  const { user, loading, configured } = useAuth();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const [content, setContent] = useState<PartyContent>(() => bundledContent());
+  const [screen, setScreen] = useState<Screen>('entry');
+  const [tab, setTab] = useState<'create' | 'join'>('create');
+  const [settings, setSettings] = useState<RoomSettings>(() => {
+    const modeParam = searchParams.get('mode');
+    if (modeParam === 'trivia') return { ...DEFAULT_SETTINGS, mode: 'trivia', packId: 'trivia-general', rounds: 10 };
+    return { ...DEFAULT_SETTINGS };
+  });
+  const [displayName, setDisplayName] = useState('');
+  const [joinCode, setJoinCode] = useState(() => normalizeRoomCode(searchParams.get('code') ?? ''));
+  const [busy, setBusy] = useState<'create' | 'join' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [roomState, setRoomState] = useState<RoomState | null>(null);
+  const [closedReason, setClosedReason] = useState<string>('');
+
+  const transportRef = useRef<RealtimeTransport | null>(null);
+  const [transport, setTransport] = useState<RealtimeTransport | null>(null);
+  const savedMatchRef = useRef<string>('');
+  const fullRetryRef = useRef<number | null>(null);
+  const displayNameRef = useRef('');
+  useEffect(() => {
+    displayNameRef.current = displayName;
+  }, [displayName]);
+
+  const isDemo = !configured;
+
+  // Auth gate: production requires a Supabase session.
+  useEffect(() => {
+    if (configured && !loading && !user) {
+      router.replace('/login?next=/play');
+    }
+  }, [configured, loading, user, router]);
+
+  useEffect(() => {
+    let alive = true;
+    loadContent().then((loaded) => {
+      if (alive) setContent(loaded);
+    }).catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      const saved = loadDisplayName();
+      if (saved) setDisplayName(saved);
+      else if (user?.displayName) setDisplayName(user.displayName);
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [user?.displayName]);
+
+  const getTransport = useCallback((): RealtimeTransport => {
+    if (!transportRef.current) {
+      const transport = createTransport();
+      transport.onMessage((msg) => {
+        if (msg.type === 'room-state') {
+          setRoomState(msg.payload.state);
+          if (msg.payload.state.phase === 'closed') {
+            setClosedReason(msg.payload.state.closedReason ?? '');
+            setScreen('closed');
+          } else {
+            setScreen('room');
+          }
+          if (msg.payload.state.phase === 'finished' && transport.kind === 'mock') {
+            const state = msg.payload.state;
+            if (savedMatchRef.current !== state.matchId) {
+              savedMatchRef.current = state.matchId;
+              saveLocalMatch({
+                matchId: state.matchId,
+                mode: state.settings.mode,
+                packId: state.settings.packId,
+                finishedAt: Date.now(),
+                players: state.players.map((p) => ({
+                  id: p.id,
+                  displayName: p.displayName,
+                  score: p.score,
+                  isWinner: p.id === state.winnerId,
+                })),
+                winnerId: state.winnerId ?? '',
+                context: 'online-mock',
+              });
+            }
+          }
+        } else if (msg.type === 'error') {
+          const code = String(msg.payload.code);
+          if (code === 'ROOM_FULL' || code === 'SERVICE_BUSY') {
+            setScreen('full');
+          } else if (code === 'ROOM_CLOSED' || code === 'ROOM_NOT_FOUND') {
+            setClosedReason(code);
+            setScreen('closed');
+          } else if (code === 'UNAUTHORIZED') {
+            router.replace('/login?next=/play');
+          }
+        }
+      });
+      transportRef.current = transport;
+      setTransport(transport);
+    }
+    return transportRef.current;
+  }, [router]);
+
+  useEffect(() => {
+    return () => {
+      transportRef.current?.disconnect();
+      transportRef.current = null;
+      if (fullRetryRef.current !== null) window.clearInterval(fullRetryRef.current);
+    };
+  }, []);
+
+  const effectiveName = useCallback((): string => {
+    const name = displayNameRef.current.trim() || user?.displayName || 'لاعب';
+    saveDisplayName(name);
+    return name;
+  }, [user?.displayName]);
+
+  const handleCreate = async () => {
+    setBusy('create');
+    setError(null);
+    try {
+      await getTransport().createRoom(settings, effectiveName());
+    } catch (err) {
+      setError(err instanceof TransportError ? err.message : t('common.error'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const attemptJoin = useCallback(async (code: string): Promise<boolean> => {
+    try {
+      await getTransport().joinRoom(code, effectiveName());
+      return true;
+    } catch (err) {
+      if (err instanceof TransportError && (err.code === 'ROOM_FULL' || err.code === 'SERVICE_BUSY')) {
+        setScreen('full');
+        return false;
+      }
+      if (err instanceof TransportError && err.code === 'ROOM_NOT_FOUND') {
+        setError(t('room.notFound'));
+        return false;
+      }
+      setError(err instanceof Error ? err.message : t('common.error'));
+      return false;
+    }
+  }, [effectiveName, getTransport, t]);
+
+  const handleJoin = async () => {
+    const code = normalizeRoomCode(joinCode);
+    if (!isValidRoomCode(code)) {
+      setError(t('room.notFound'));
+      return;
+    }
+    setBusy('join');
+    setError(null);
+    try {
+      const check = await getTransport().checkRoom(code);
+      if (check.full) {
+        setScreen('full');
+        return;
+      }
+      await attemptJoin(code);
+    } catch (err) {
+      if (err instanceof TransportError && err.code === 'ROOM_NOT_FOUND') setError(t('room.notFound'));
+      else if (err instanceof TransportError && (err.code === 'ROOM_FULL' || err.code === 'SERVICE_BUSY')) setScreen('full');
+      else setError(err instanceof Error ? err.message : t('common.error'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // Background retry while the room is full (no visible queue).
+  useEffect(() => {
+    if (screen !== 'full') return;
+    const code = normalizeRoomCode(joinCode);
+    const retry = async () => {
+      try {
+        const check = await getTransport().checkRoom(code);
+        if (!check.full) await attemptJoin(code);
+      } catch {
+        // keep retrying silently
+      }
+    };
+    fullRetryRef.current = window.setInterval(() => void retry(), 5000);
+    return () => {
+      if (fullRetryRef.current !== null) window.clearInterval(fullRetryRef.current);
+    };
+  }, [screen, joinCode, attemptJoin, getTransport]);
+
+  const leaveRoom = useCallback(() => {
+    transportRef.current?.send({ type: 'leave', payload: {} });
+    transportRef.current?.disconnect();
+    transportRef.current = null;
+    setTransport(null);
+    setRoomState(null);
+    setScreen('entry');
+  }, []);
+
+  if (configured && loading) {
+    return (
+      <main className="mx-auto max-w-2xl px-4 py-16 text-center">
+        <p className="font-bold text-muted">{t('common.loading')}</p>
+      </main>
+    );
+  }
+
+  if (screen === 'full') {
+    return (
+      <main className="mx-auto max-w-2xl px-4 py-10 sm:px-6">
+        <div className="card p-6 text-center sm:p-8" data-testid="room-full">
+          <p className="text-5xl" aria-hidden="true">🚌💨</p>
+          <h1 className="mt-3 text-3xl font-black text-ink">{t('room.full.title')}</h1>
+          <p className="mx-auto mt-3 max-w-md font-semibold leading-relaxed text-muted">{t('room.full.desc')}</p>
+          <p className="animate-pulse-soft mt-4 font-bold text-teal">{t('room.reconnecting')}</p>
+          <div className="mt-6 flex flex-col justify-center gap-3 sm:flex-row">
+            <button type="button" onClick={() => void handleJoin()} className="btn-primary">
+              {t('room.full.retry')}
+            </button>
+            <Link href="/solo" className="btn-ghost">{t('play.soloLink')}</Link>
+            <Link href="/local" className="btn-ghost">{t('play.localLink')}</Link>
+          </div>
+          <button type="button" onClick={() => setScreen('entry')} className="mt-4 font-bold text-muted underline underline-offset-4 hover:text-ink">
+            {t('room.backToPlay')}
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  if (screen === 'closed') {
+    return (
+      <main className="mx-auto max-w-2xl px-4 py-10 sm:px-6">
+        <div className="card p-6 text-center sm:p-8">
+          <p className="text-5xl" aria-hidden="true">🚪</p>
+          <h1 className="mt-3 text-3xl font-black text-ink">{t('room.closed')}</h1>
+          <p className="mt-3 font-semibold text-muted">
+            {closedReason === 'host-left' ? t('room.hostLeft') : t('room.notFound')}
+          </p>
+          <button type="button" onClick={() => setScreen('entry')} className="btn-primary mt-6">
+            {t('room.backToPlay')}
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  if (screen === 'room' && roomState && transport) {
+    return (
+      <main className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
+        {roomState.phase === 'lobby' && (
+          <LobbyView
+            state={roomState}
+            content={content}
+            onReady={(ready) => transport.send({ type: 'ready', payload: { ready } })}
+            onStart={() => transport.send({ type: 'start-game', payload: {} })}
+            onUpdateSettings={(next) => transport.send({ type: 'update-settings', payload: { settings: next } })}
+            onLeave={leaveRoom}
+          />
+        )}
+        {(roomState.phase === 'playing' || roomState.phase === 'grace') && roomState.settings.mode === 'autobus' && (
+          <AutobusRoundView
+            state={roomState}
+            onSubmitAnswers={(answers) => transport.send({ type: 'submit-answers', payload: { answers } })}
+            onPressComplete={() => transport.send({ type: 'press-complete', payload: {} })}
+          />
+        )}
+        {roomState.phase === 'playing' && roomState.settings.mode === 'trivia' && (
+          <TriviaRoundView
+            state={roomState}
+            onSubmit={(answer, wager) => transport.send({ type: 'submit-answer', payload: { answer, wager } })}
+          />
+        )}
+        {roomState.phase === 'reveal' && (
+          <RevealView
+            state={roomState}
+            onOverride={(playerId, categoryId, valid) =>
+              transport.send({ type: 'host-override', payload: { playerId, categoryId, valid } })}
+            onNextRound={() => transport.send({ type: 'next-round', payload: {} })}
+          />
+        )}
+        {roomState.phase === 'finished' && (
+          <ResultsView
+            state={roomState}
+            onRematch={() => transport.send({ type: 'rematch', payload: {} })}
+            onChangeSettings={leaveRoom}
+            onLeave={leaveRoom}
+          />
+        )}
+      </main>
+    );
+  }
+
+  return (
+    <main className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
+      <h1 className="text-center text-3xl font-black text-ink sm:text-4xl">{t('play.title')}</h1>
+      <p className="mt-2 text-center font-semibold text-muted">{t('play.sub')}</p>
+      {isDemo && (
+        <p className="mx-auto mt-4 max-w-md rounded-2xl bg-amber/10 px-4 py-2.5 text-center font-bold text-amber">
+          🤖 {t('play.demoMode')}
+        </p>
+      )}
+
+      <div className="card mt-6 p-5 sm:p-7">
+        <label htmlFor="display-name" className="mb-2 block font-bold text-ink">{t('play.displayName')}</label>
+        <input
+          id="display-name"
+          data-testid="display-name-input"
+          className="input"
+          dir="auto"
+          value={displayName}
+          onChange={(e) => setDisplayName(e.target.value)}
+          placeholder={user?.displayName ?? 'لاعب'}
+          maxLength={24}
+          autoComplete="nickname"
+        />
+        <p className="mt-1.5 text-sm font-semibold text-muted">{t('play.displayNameHint')}</p>
+
+        <div className="mt-6 grid grid-cols-2 gap-2" role="tablist" aria-label={t('play.title')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'create'}
+            onClick={() => setTab('create')}
+            className={`min-h-[52px] rounded-2xl border px-3 py-2 font-black transition-colors ${tab === 'create' ? 'border-teal bg-teal/15 text-teal' : 'border-line bg-card2 text-muted hover:text-ink'}`}
+          >
+            ✨ {t('play.create')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'join'}
+            onClick={() => setTab('join')}
+            className={`min-h-[52px] rounded-2xl border px-3 py-2 font-black transition-colors ${tab === 'join' ? 'border-amber bg-amber/15 text-amber' : 'border-line bg-card2 text-muted hover:text-ink'}`}
+          >
+            🎟️ {t('play.join')}
+          </button>
+        </div>
+
+        {error && (
+          <p role="alert" className="mt-4 rounded-2xl bg-coral/10 px-4 py-3 text-center font-bold text-coral">{error}</p>
+        )}
+
+        {tab === 'create' ? (
+          <div className="mt-5">
+            <SettingsForm settings={settings} content={content} onChange={setSettings} />
+            <button
+              type="button"
+              data-testid="create-room"
+              onClick={() => void handleCreate()}
+              disabled={busy !== null}
+              className="btn-primary mt-6 w-full text-lg"
+            >
+              {busy === 'create' ? t('play.creating') : `🚌 ${t('play.create')}`}
+            </button>
+          </div>
+        ) : (
+          <div className="mt-5">
+            <label htmlFor="join-code" className="mb-2 block font-bold text-ink">{t('lobby.code')}</label>
+            <input
+              id="join-code"
+              data-testid="join-code-input"
+              className="input text-center text-3xl font-black tracking-[0.3em]"
+              dir="ltr"
+              value={joinCode}
+              onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
+              placeholder={t('play.codePlaceholder')}
+              maxLength={6}
+              autoComplete="off"
+              autoCapitalize="characters"
+            />
+            <p className="mt-1.5 text-sm font-semibold text-muted">{t('play.codeHint')}</p>
+            <button
+              type="button"
+              data-testid="join-room"
+              onClick={() => void handleJoin()}
+              disabled={busy !== null || joinCode.length !== 6}
+              className="btn-amber mt-5 w-full text-lg"
+            >
+              {busy === 'join' ? t('play.joining') : `🎟️ ${t('play.join')}`}
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-5 flex flex-col justify-center gap-3 sm:flex-row">
+        <Link href="/solo" className="btn-ghost flex-1">🎯 {t('play.soloLink')}</Link>
+        <Link href="/local" className="btn-ghost flex-1">📱 {t('play.localLink')}</Link>
+      </div>
+    </main>
+  );
+}
+
+export default function PlayPage() {
+  return (
+    <Suspense fallback={<main className="mx-auto max-w-2xl px-4 py-16 text-center"><p className="font-bold text-muted">…</p></main>}>
+      <PlayInner />
+    </Suspense>
+  );
+}

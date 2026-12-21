@@ -1,3 +1,5 @@
+import type { TriviaPack } from '@/lib/types';
+
 /**
  * Seed data for the Elso7ab Party Trivia packs.
  *
@@ -517,3 +519,23 @@ export const TRIVIA_CONTENT: RawTriviaPack[] = [
     ]
   }
 ];
+
+/** Normalized packs with stable question ids, used by the app. */
+function cleanPackName(name: string): string {
+  return name.replace(/[\u{1F1E6}-\u{1F1FF}\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu, '').trim();
+}
+
+export const TRIVIA_PACKS: TriviaPack[] = TRIVIA_CONTENT.map((pack) => ({
+  id: pack.id,
+  kind: 'trivia' as const,
+  name: cleanPackName(pack.name),
+  emoji: pack.emoji,
+  blurb: pack.blurb,
+  questions: pack.questions.map((q, i) => ({
+    id: `${pack.id}-${i + 1}`,
+    q: q.q,
+    a: q.a,
+    accepted: q.accepted,
+    hint: q.hint,
+  })),
+}));

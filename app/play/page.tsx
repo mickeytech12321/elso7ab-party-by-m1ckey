@@ -19,6 +19,8 @@ import { ResultsView } from '@/components/play/ResultsView';
 
 type Screen = 'entry' | 'room' | 'full' | 'closed';
 
+const ACTIVE_ROOM_KEY = 'elso7ab-active-room';
+
 function PlayInner() {
   const { t } = useLang();
   const { user, loading, configured } = useAuth();
@@ -84,9 +86,12 @@ function PlayInner() {
         if (msg.type === 'room-state') {
           setRoomState(msg.payload.state);
           if (msg.payload.state.phase === 'closed') {
+            window.sessionStorage.removeItem(ACTIVE_ROOM_KEY);
             setClosedReason(msg.payload.state.closedReason ?? '');
             setScreen('closed');
           } else {
+            // Remember the room so a page refresh rejoins the same seat.
+            window.sessionStorage.setItem(ACTIVE_ROOM_KEY, msg.payload.state.code);
             setScreen('room');
           }
           if (msg.payload.state.phase === 'finished' && transport.kind === 'mock') {
@@ -153,20 +158,21 @@ function PlayInner() {
     }
   };
 
-  const attemptJoin = useCallback(async (code: string): Promise<boolean> => {
+  const attemptJoin = useCallback(async (code: string, silent = false): Promise<boolean> => {
     try {
       await getTransport().joinRoom(code, effectiveName());
       return true;
     } catch (err) {
       if (err instanceof TransportError && (err.code === 'ROOM_FULL' || err.code === 'SERVICE_BUSY')) {
-        setScreen('full');
+        if (!silent) setScreen('full');
         return false;
       }
       if (err instanceof TransportError && err.code === 'ROOM_NOT_FOUND') {
-        setError(t('room.notFound'));
+        window.sessionStorage.removeItem(ACTIVE_ROOM_KEY);
+        if (!silent) setError(t('room.notFound'));
         return false;
       }
-      setError(err instanceof Error ? err.message : t('common.error'));
+      if (!silent) setError(err instanceof Error ? err.message : t('common.error'));
       return false;
     }
   }, [effectiveName, getTransport, t]);
@@ -214,6 +220,7 @@ function PlayInner() {
   }, [screen, joinCode, attemptJoin, getTransport]);
 
   const leaveRoom = useCallback(() => {
+    window.sessionStorage.removeItem(ACTIVE_ROOM_KEY);
     transportRef.current?.send({ type: 'leave', payload: {} });
     transportRef.current?.disconnect();
     transportRef.current = null;
@@ -221,6 +228,18 @@ function PlayInner() {
     setRoomState(null);
     setScreen('entry');
   }, []);
+
+  // After a refresh, silently rejoin the room this tab was in (the server
+  // restores the seat, score and submissions for reconnecting players).
+  const restoreAttemptedRef = useRef(false);
+  useEffect(() => {
+    if (!configured || loading || !user || restoreAttemptedRef.current) return;
+    restoreAttemptedRef.current = true;
+    const saved = normalizeRoomCode(window.sessionStorage.getItem(ACTIVE_ROOM_KEY) ?? '');
+    if (!isValidRoomCode(saved)) return;
+    setJoinCode(saved);
+    void attemptJoin(saved, true);
+  }, [configured, loading, user, attemptJoin]);
 
   if (configured && loading) {
     return (

@@ -31,7 +31,8 @@ export function ResultsView({
   const isHost = state.hostId === state.selfId;
   const sorted = [...state.players].sort((a, b) => b.score - a.score);
   const winner = sorted.find((p) => p.id === state.winnerId) ?? sorted[0];
-  const podium = sorted.slice(0, 3);
+  // The podium is for players who actually played; waiting players join the rematch.
+  const podium = sorted.filter((p) => p.status !== 'waiting').slice(0, 3);
   const podiumOrder = podium.length === 3 ? [podium[1], podium[0], podium[2]] : podium;
   const heights = ['h-20', 'h-28', 'h-14'];
 
@@ -75,7 +76,7 @@ export function ResultsView({
 
       <Leaderboard
         selfId={state.selfId}
-        entries={sorted.map((p) => ({ playerId: p.id, displayName: p.displayName, score: p.score, hue: p.hue }))}
+        entries={sorted.map((p) => ({ playerId: p.id, displayName: p.displayName, score: p.score, hue: p.hue, waiting: p.status === 'waiting' }))}
       />
 
       <div className="flex flex-col gap-3 sm:flex-row">

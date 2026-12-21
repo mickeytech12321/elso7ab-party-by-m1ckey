@@ -10,6 +10,7 @@ export interface LeaderboardEntry {
   score: number;
   hue?: number;
   delta?: number;
+  waiting?: boolean;
 }
 
 export function Leaderboard({ entries, selfId }: { entries: LeaderboardEntry[]; selfId?: string }) {
@@ -30,6 +31,7 @@ export function Leaderboard({ entries, selfId }: { entries: LeaderboardEntry[]; 
             <span className="min-w-0 flex-1 truncate font-bold text-ink">
               {entry.displayName}
               {entry.playerId === selfId && <span className="ms-1.5 text-xs font-bold text-teal">({t('lobby.you')})</span>}
+              {entry.waiting && <span className="chip ms-2 border-amber/50 text-xs text-amber">⏳ {t('game.waitingBadge')}</span>}
             </span>
             {entry.delta !== undefined && entry.delta !== 0 && (
               <span className={`animate-score text-sm font-black ${entry.delta > 0 ? 'text-teal' : 'text-coral'}`}>

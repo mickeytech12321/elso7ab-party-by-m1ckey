@@ -115,9 +115,13 @@ export function AutobusRoundView({
             <li key={player.id} className="chip min-h-[40px]">
               <Avatar name={player.displayName} hue={player.hue} size={24} />
               <span className="max-w-[120px] truncate">{player.displayName}</span>
-              <span className={player.submitted ? 'text-teal' : 'text-muted'}>
-                {player.submitted ? `✓ ${t('game.submitted')}` : t('game.thinking')}
-              </span>
+              {player.status === 'waiting' ? (
+                <span className="text-amber">⏳ {t('game.waitingBadge')}</span>
+              ) : (
+                <span className={player.submitted ? 'text-teal' : 'text-muted'}>
+                  {player.submitted ? `✓ ${t('game.submitted')}` : t('game.thinking')}
+                </span>
+              )}
             </li>
           ))}
         </ul>

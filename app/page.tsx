@@ -65,11 +65,8 @@ export default function HomePage() {
           {t('hero.sub')}
         </p>
         <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
-          <Link href="/play" className="btn-primary w-full max-w-xs text-lg sm:w-auto">
-            🚌 {t('hero.ctaCreate')}
-          </Link>
-          <Link href="/solo" className="btn-ghost w-full max-w-xs text-lg sm:w-auto">
-            🎯 {t('hero.ctaSolo')}
+          <Link href="/modes" className="btn-primary w-full max-w-xs text-lg sm:w-auto">
+            ▶️ {t('hero.ctaCreate')}
           </Link>
         </div>
         <div className="mt-7 flex flex-wrap items-center justify-center gap-2">

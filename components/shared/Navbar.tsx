@@ -74,7 +74,7 @@ export function Navbar() {
               {t('nav.login')}
             </a>
           )}
-          <Link href="/play" className="btn-primary hidden min-h-[44px] px-5 py-2 sm:inline-flex">
+          <Link href="/modes" className="btn-primary hidden min-h-[44px] px-5 py-2 sm:inline-flex">
             {t('nav.playNow')}
           </Link>
           <button
@@ -125,7 +125,7 @@ export function Navbar() {
                 {t('nav.login')}
               </a>
             )}
-            <Link href="/play" onClick={() => setMenuOpen(false)} className="btn-primary mt-2">
+            <Link href="/modes" onClick={() => setMenuOpen(false)} className="btn-primary mt-2">
               {t('nav.playNow')}
             </Link>
           </div>

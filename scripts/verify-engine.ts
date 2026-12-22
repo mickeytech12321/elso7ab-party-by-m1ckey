@@ -88,7 +88,7 @@ function waitFor(transport: MockTransport, predicate: (s: RoomState) => boolean,
 async function playAutobus(): Promise<void> {
   const transport = new MockTransport();
   const { code } = await transport.createRoom(
-    { mode: 'autobus', packId: 'autobus-classic', rounds: 2, roundSeconds: 4, graceSeconds: 1, triviaSeconds: 30, wagerEnabled: true, allLetters: false },
+    { mode: 'autobus', packId: 'autobus-classic', rounds: 2, roundSeconds: 4, graceSeconds: 1, triviaSeconds: 30, wagerEnabled: true, allLetters: false, letterLang: 'ar' },
     'المختبر',
   );
   check('mock autobus room code valid', code.length === 6, code);
@@ -146,7 +146,7 @@ async function playAutobus(): Promise<void> {
 async function playTrivia(): Promise<void> {
   const transport = new MockTransport();
   await transport.createRoom(
-    { mode: 'trivia', packId: 'trivia-general', rounds: 2, roundSeconds: 60, graceSeconds: 10, triviaSeconds: 3, wagerEnabled: true, allLetters: false },
+    { mode: 'trivia', packId: 'trivia-general', rounds: 2, roundSeconds: 60, graceSeconds: 10, triviaSeconds: 3, wagerEnabled: true, allLetters: false, letterLang: 'ar' },
     'المختبر',
   );
   await waitFor(transport, (s) => s.players.length >= 3);

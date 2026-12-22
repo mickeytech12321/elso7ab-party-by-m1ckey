@@ -61,14 +61,14 @@ export default function SoloPage() {
   }, [settings.mode, settings.packId, settings.rounds]);
 
   const startAutobusRound = useCallback((roundIndex: number, used: string[]) => {
-    const nextLetter = drawLetter(settings.allLetters, used);
+    const nextLetter = drawLetter(settings.allLetters, used, Math.random, settings.letterLang ?? 'ar');
     setLetter(nextLetter);
     setUsedLetters([...used, nextLetter]);
     setRound(roundIndex);
     setAnswers({});
     setEndsAt(Date.now() + SOLO_AUTOBUS_SECONDS * 1000);
     setPhase('autobus');
-  }, [settings.allLetters]);
+  }, [settings.allLetters, settings.letterLang]);
 
   const startTriviaQuestion = useCallback((index: number) => {
     setRound(index);

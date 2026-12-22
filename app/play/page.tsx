@@ -575,7 +575,7 @@ function PlayInner() {
               disabled={busy !== null}
               className="btn-primary mt-6 w-full text-lg"
             >
-              {busy === 'create' ? t('play.creating') : `🚌 ${t('play.create')}`}
+              {busy === 'create' ? t('play.creating') : `🚌 ${t('play.createJoin')}`}
             </button>
           </div>
         ) : (

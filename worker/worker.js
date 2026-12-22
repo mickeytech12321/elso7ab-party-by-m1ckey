@@ -386,7 +386,7 @@ function sanitizeSettings(raw, prev) {
   const s = raw && typeof raw === 'object' ? raw : {};
   const base = prev || {
     mode: 'autobus', packId: 'autobus-classic', rounds: 5, roundSeconds: 90,
-    graceSeconds: 10, triviaSeconds: 30, wagerEnabled: true, allLetters: false,
+    graceSeconds: 10, triviaSeconds: 30, wagerEnabled: true, allLetters: false, letterLang: 'ar',
   };
   return {
     mode: s.mode === 'trivia' || s.mode === 'autobus' ? s.mode : base.mode,
@@ -397,16 +397,25 @@ function sanitizeSettings(raw, prev) {
     triviaSeconds: clampInt(s.triviaSeconds, 3, 300, base.triviaSeconds),
     wagerEnabled: typeof s.wagerEnabled === 'boolean' ? s.wagerEnabled : base.wagerEnabled,
     allLetters: typeof s.allLetters === 'boolean' ? s.allLetters : base.allLetters,
+    letterLang: s.letterLang === 'en' || s.letterLang === 'ar' ? s.letterLang : (base.letterLang === 'en' ? 'en' : 'ar'),
   };
 }
+const EN_LETTER_WEIGHTS = {
+  A: 8, B: 6, C: 6, D: 5, E: 3, F: 4, G: 4, H: 5, I: 3, J: 1, K: 3, L: 5,
+  M: 8, N: 6, O: 4, P: 5, Q: 1, R: 6, S: 8, T: 6, U: 3, V: 3, W: 4, X: 1, Y: 4, Z: 1,
+};
+const EN_HARD_LETTERS = new Set(['J', 'Q', 'X', 'Z']);
 function drawLetter(settings, used) {
-  let pool = Object.keys(LETTER_WEIGHTS).filter((l) => settings.allLetters || !HARD_LETTERS.has(l));
+  const english = settings.letterLang === 'en';
+  const weights = english ? EN_LETTER_WEIGHTS : LETTER_WEIGHTS;
+  const hard = english ? EN_HARD_LETTERS : HARD_LETTERS;
+  let pool = Object.keys(weights).filter((l) => settings.allLetters || !hard.has(l));
   const fresh = pool.filter((l) => !used.includes(l));
   if (fresh.length) pool = fresh;
   let total = 0;
-  for (const l of pool) total += LETTER_WEIGHTS[l];
+  for (const l of pool) total += weights[l];
   let r = Math.random() * total;
-  for (const l of pool) { r -= LETTER_WEIGHTS[l]; if (r <= 0) return l; }
+  for (const l of pool) { r -= weights[l]; if (r <= 0) return l; }
   return pool[pool.length - 1];
 }
 function shuffle(arr) {

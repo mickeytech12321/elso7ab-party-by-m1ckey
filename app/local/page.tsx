@@ -85,7 +85,7 @@ export default function LocalPage() {
     setOverrides({});
     setTriviaOverrides({});
     if (settings.mode === 'autobus') {
-      const nextLetter = drawLetter(settings.allLetters, used);
+      const nextLetter = drawLetter(settings.allLetters, used, Math.random, settings.letterLang ?? 'ar');
       setLetter(nextLetter);
       setUsedLetters([...used, nextLetter]);
     }

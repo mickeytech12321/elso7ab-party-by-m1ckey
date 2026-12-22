@@ -17,10 +17,26 @@ export const LETTER_POOL = [
 
 export const ALL_LETTERS = [...LETTER_POOL, ...HARD_LETTERS] as const;
 
-export function drawLetter(allLetters: boolean, used: readonly string[] = [], random: () => number = Math.random): string {
-  const pool = (allLetters ? [...ALL_LETTERS] : [...LETTER_POOL]).filter((l) => !used.includes(l));
-  const source = pool.length > 0 ? pool : [...LETTER_POOL];
-  return source[Math.floor(random() * source.length)] ?? 'م';
+/** English-letter Autobus pool (hard Q/X/Z/J only with "all letters"). */
+export const EN_LETTER_POOL = [
+  'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'K', 'L', 'M', 'N', 'O', 'P',
+  'R', 'S', 'T', 'U', 'V', 'W', 'Y',
+] as const;
+
+export const EN_HARD_LETTERS = ['J', 'Q', 'X', 'Z'] as const;
+
+export function drawLetter(
+  allLetters: boolean,
+  used: readonly string[] = [],
+  random: () => number = Math.random,
+  letterLang: 'ar' | 'en' = 'ar',
+): string {
+  const base = letterLang === 'en'
+    ? (allLetters ? [...EN_LETTER_POOL, ...EN_HARD_LETTERS] : [...EN_LETTER_POOL])
+    : (allLetters ? [...ALL_LETTERS] : [...LETTER_POOL]);
+  const pool = base.filter((l) => !used.includes(l));
+  const source = pool.length > 0 ? pool : base;
+  return source[Math.floor(random() * source.length)] ?? (letterLang === 'en' ? 'M' : 'م');
 }
 
 export function shuffle<T>(items: readonly T[], random: () => number = Math.random): T[] {

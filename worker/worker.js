@@ -79,15 +79,21 @@ function answersMatch(answer, accepted) {
 /* ---------------- AI answer judging (Autobus only) ----------------
    Hybrid: filled answers are judged by Workers AI in one batched request
    per category at reveal (category + letter are hard conditions, spelling
-   mistakes pass when intent is clear). Verdicts are cached in DO storage.
-   Any AI failure (timeout, quota, parse) falls back to the deterministic
-   startsWithLetter judging — the game never blocks on AI. Host override
-   remains the final word. Trivia is untouched. */
+   mistakes pass when intent is clear). Verdicts are cached in two layers:
+   L1 per-room DO storage, L2 a shared Workers KV namespace every room
+   reads/writes (key: category|letter|normalized answer), so a verdict
+   paid for in one room is free in every other room. Cache reads/writes
+   are best-effort and never block judging. Any AI failure (timeout,
+   quota, parse) falls back to the deterministic startsWithLetter
+   judging — the game never blocks on AI. Host override remains the
+   final word. Trivia is untouched. */
 const JUDGE_MODEL_DEFAULT = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 // Estimated Neurons per million tokens (in/out) for usage reporting only.
 const JUDGE_NEURONS_PER_M = {
   '@cf/zai-org/glm-4.7-flash': [5500, 36400],
   '@cf/google/gemma-4-26b-a4b-it': [9091, 27273],
+  '@cf/ibm-granite/granite-4.0-h-micro': [1542, 10158],
+  '@cf/mistralai/mistral-small-3.1-24b-instruct': [31876, 50488],
   '@cf/meta/llama-3.3-70b-instruct-fp8-fast': [26668, 204805],
 };
 const JUDGE_SYSTEM = `أنت حكم صارم في لعبة "أتوبيس كومبليت" العربية. مهمتك الحكم على إجابات اللاعبين في فئة واحدة وحرف واحد.
@@ -819,50 +825,88 @@ export class PartyRoom {
     const room = this.room;
     const model = this.env.AI_JUDGE_MODEL || JUDGE_MODEL_DEFAULT;
     const started = Date.now();
-    const info = { usedAi: false, calls: 0, cached: 0, judged: 0, estNeurons: 0, ms: 0, model, fallback: false };
+    const info = { usedAi: false, calls: 0, cached: 0, sharedCached: 0, judged: 0, estNeurons: 0, ms: 0, model, fallback: false };
     room.judgeInfo = info;
     const players = Object.values(room.players).filter((p) => p.status === 'active');
     let cache = {};
     try { cache = (await this.ctx.storage.get('judge-cache')) || {}; } catch { cache = {}; }
     let cacheDirty = false;
+    const shared = this.env.JUDGE_CACHE || null; // Workers KV, shared by all rooms
+    const sharedWrites = [];
+
+    const applyVerdict = (pid, categoryId, verdict) => {
+      room.aiVerdicts[pid] = room.aiVerdicts[pid] || {};
+      room.aiVerdicts[pid][categoryId] = verdict;
+    };
 
     const judgeOneCategory = async (c) => {
-      const entries = [];
+      // Group identical answers (same cache key) so each unique answer is
+      // looked up / judged once, however many players wrote it.
+      const byKey = new Map();
       for (const p of players) {
         const ans = (room.submissions[p.id]?.answers || {})[c.id] || '';
         if (!isFilled(ans)) continue;
         const key = judgeCacheKey(c.name, room.letter, ans);
-        if (cache[key]) {
-          room.aiVerdicts[p.id] = room.aiVerdicts[p.id] || {};
-          room.aiVerdicts[p.id][c.id] = cache[key];
-          info.cached++;
+        if (!byKey.has(key)) byKey.set(key, { ans, key, pids: [] });
+        byKey.get(key).pids.push(p.id);
+      }
+      const misses = [];
+      for (const e of byKey.values()) {
+        if (cache[e.key]) {
+          e.pids.forEach((pid) => applyVerdict(pid, c.id, cache[e.key]));
+          info.cached += e.pids.length;
         } else {
-          entries.push({ pid: p.id, ans, key });
+          misses.push(e);
         }
       }
-      if (!entries.length) return;
+      // L2: shared KV cache. Best-effort; a KV failure just means AI judges.
+      let toJudge = misses;
+      if (shared && misses.length) {
+        const hits = await Promise.allSettled(misses.map((e) => shared.get(e.key, 'json')));
+        toJudge = [];
+        misses.forEach((e, i) => {
+          const v = hits[i].status === 'fulfilled' ? hits[i].value : null;
+          if (v && typeof v.accept === 'boolean') {
+            e.pids.forEach((pid) => applyVerdict(pid, c.id, v));
+            info.sharedCached += e.pids.length;
+            cache[e.key] = v; // promote to L1
+            cacheDirty = true;
+          } else {
+            toJudge.push(e);
+          }
+        });
+      }
+      if (!toJudge.length) return;
       const { verdicts, usage } = await judgeCategory(
-        this.env.AI, model, c.name, room.letter, entries.map((e) => e.ans), 8000,
+        this.env.AI, model, c.name, room.letter, toJudge.map((e) => e.ans), 8000,
       );
       info.calls++;
-      info.judged += entries.length;
+      info.judged += toJudge.reduce((n, e) => n + e.pids.length, 0);
       const rates = JUDGE_NEURONS_PER_M[model];
       if (rates && usage) {
         info.estNeurons += Math.round(
           ((usage.prompt_tokens || 0) * rates[0] + (usage.completion_tokens || 0) * rates[1]) / 1e6,
         );
       }
-      entries.forEach((e, i) => {
-        room.aiVerdicts[e.pid] = room.aiVerdicts[e.pid] || {};
-        room.aiVerdicts[e.pid][c.id] = verdicts[i];
+      toJudge.forEach((e, i) => {
+        e.pids.forEach((pid) => applyVerdict(pid, c.id, verdicts[i]));
         cache[e.key] = verdicts[i];
         cacheDirty = true;
+        if (shared) sharedWrites.push([e.key, verdicts[i]]);
       });
     };
 
     const settled = await Promise.allSettled(room.categories.map(judgeOneCategory));
     if (settled.some((r) => r.status === 'rejected')) info.fallback = true;
-    info.usedAi = info.calls > 0 || info.cached > 0;
+    info.usedAi = info.calls > 0 || info.cached > 0 || info.sharedCached > 0;
+    // Publish fresh verdicts to the shared cache for every other room.
+    // Fire-and-forget: a failed/over-limit KV write never blocks reveal.
+    if (shared && sharedWrites.length) {
+      const writes = Promise.allSettled(
+        sharedWrites.map(([key, v]) => shared.put(key, JSON.stringify(v))),
+      );
+      if (this.ctx.waitUntil) this.ctx.waitUntil(writes); else writes.catch(() => {});
+    }
     info.ms = Date.now() - started;
     if (cacheDirty) {
       const keys = Object.keys(cache);

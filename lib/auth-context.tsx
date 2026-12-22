@@ -2,7 +2,8 @@
 
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { ensureProfile, signOut as supabaseSignOut, userFromSession, type PartyUser } from '@/lib/auth';
-import { getSupabase, isSupabaseConfigured } from '@/lib/supabase';
+import { stripFragmentSession } from '@/lib/central-auth';
+import { centralHandoffReady, getSupabase, isSupabaseConfigured } from '@/lib/supabase';
 
 interface AuthContextValue {
   user: PartyUser | null;
@@ -50,13 +51,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         window.clearTimeout(id);
       };
     }
-    void supabase.auth.getSession().then(({ data }) => {
-      if (!alive) return;
-      const nextUser = userFromSession(data.session);
-      setUser(nextUser);
-      setLoading(false);
-      if (nextUser) void ensureProfile(nextUser);
-    });
+    // The Next router can restore the landing URL (hash included) on
+    // mount — strip any handed-off central-login tokens again.
+    stripFragmentSession();
+    void centralHandoffReady()
+      .then(() => supabase.auth.getSession())
+      .then(({ data }) => {
+        if (!alive) return;
+        const nextUser = userFromSession(data.session);
+        setUser(nextUser);
+        setLoading(false);
+        if (nextUser) void ensureProfile(nextUser);
+      });
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
       const nextUser = userFromSession(session);
       setUser(nextUser);

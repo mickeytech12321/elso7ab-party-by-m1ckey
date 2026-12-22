@@ -8,10 +8,14 @@ import { bundledContent } from '@/lib/content';
 import { hueFromSeed } from '@/lib/engine';
 import { loadLocalMatches, loadOnlineStats, loadSoloBests, type OnlineStats } from '@/lib/persistence';
 import { Avatar } from '@/components/shared/Avatar';
+import { useCentralLoginUrl } from '@/lib/use-central-login-url';
+import { useAvatarSeeds } from '@/lib/use-avatar-seeds';
 
 export default function ProfilePage() {
   const { t, lang } = useLang();
   const { user, loading, configured } = useAuth();
+  const centralSignInHref = useCentralLoginUrl(lang, '/profile');
+  const avatarSeeds = useAvatarSeeds(user ? [user.id] : []);
   const [statsState, setStatsState] = useState<{ userId: string; stats: OnlineStats } | null>(null);
   const soloBests = loadSoloBests();
   const localMatches = loadLocalMatches();
@@ -58,14 +62,14 @@ export default function ProfilePage() {
     <main className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
       <div className="card p-6 text-center sm:p-8">
         <div className="flex justify-center">
-          <Avatar name={user?.displayName ?? '؟'} hue={hueFromSeed(user?.displayName ?? 'guest')} size={88} />
+          <Avatar name={user?.displayName ?? '؟'} hue={hueFromSeed(user?.displayName ?? 'guest')} size={88} seed={user ? avatarSeeds[user.id] : undefined} />
         </div>
         <h1 className="mt-3 text-3xl font-black text-ink">{user?.displayName ?? t('profile.title')}</h1>
         {user?.email && <p className="mt-1 font-semibold text-muted" dir="ltr">{user.email}</p>}
         {!user && configured && (
           <>
             <p className="mt-3 font-semibold text-muted">{t('profile.loginPrompt')}</p>
-            <Link href="/login?next=/profile" className="btn-primary mt-4">{t('nav.login')}</Link>
+            <a href={centralSignInHref} className="btn-primary mt-4">{t('nav.login')}</a>
           </>
         )}
         <div className="mx-auto mt-6 grid max-w-lg grid-cols-3 gap-3">

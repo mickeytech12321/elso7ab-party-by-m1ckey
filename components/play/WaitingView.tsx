@@ -5,6 +5,7 @@ import type { RoomState } from '@/lib/protocol';
 import { Avatar } from '@/components/shared/Avatar';
 import { Leaderboard } from '@/components/shared/Leaderboard';
 import { TimerBar } from '@/components/shared/TimerBar';
+import { useAvatarSeeds } from '@/lib/use-avatar-seeds';
 
 /**
  * Shown to a player who joined mid-match: they spectate the current round
@@ -18,6 +19,7 @@ export function WaitingView({
   onLeave: () => void;
 }) {
   const { t } = useLang();
+  const avatarSeeds = useAvatarSeeds(state.players.map((p) => p.id));
   const finished = state.phase === 'finished';
   const isAutobus = state.settings.mode === 'autobus';
   const totalSeconds = state.phase === 'grace' ? state.settings.graceSeconds : isAutobus ? state.settings.roundSeconds : state.settings.triviaSeconds;
@@ -74,6 +76,7 @@ export function WaitingView({
           displayName: p.displayName,
           score: p.score,
           hue: p.hue,
+          seed: avatarSeeds[p.id],
           waiting: p.status === 'waiting',
         }))}
       />
@@ -82,7 +85,7 @@ export function WaitingView({
         <ul className="flex flex-wrap gap-2">
           {state.players.map((player) => (
             <li key={player.id} className="chip min-h-[40px]">
-              <Avatar name={player.displayName} hue={player.hue} size={24} />
+              <Avatar name={player.displayName} hue={player.hue} size={24} seed={avatarSeeds[player.id]} />
               <span className="max-w-[120px] truncate">{player.displayName}</span>
               {player.status === 'waiting' ? (
                 <span className="text-amber">⏳ {t('game.waitingBadge')}</span>

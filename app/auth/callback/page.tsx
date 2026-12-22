@@ -1,7 +1,8 @@
 'use client';
 
 /**
- * Auth callback handling both Supabase flows:
+ * Legacy email-link callback (sign-in itself is central-only now).
+ * Handles both Supabase flows:
  * 1. PKCE `?code=` → exchangeCodeForSession
  * 2. `?token_hash=&type=magiclink|signup|recovery|email` → verifyOtp
  * Then ensures the profiles row and redirects to `next` (default /play).
@@ -14,6 +15,7 @@ import { useLang } from '@/lib/i18n';
 import { ensureProfile, userFromSession } from '@/lib/auth';
 import { getSupabase } from '@/lib/supabase';
 import { LogoIcon } from '@/components/shared/Logo';
+import { useCentralLoginUrl } from '@/lib/use-central-login-url';
 
 function safeNext(raw: string | null): string {
   if (raw && raw.startsWith('/') && !raw.startsWith('//')) return raw;
@@ -23,7 +25,8 @@ function safeNext(raw: string | null): string {
 type OtpType = 'magiclink' | 'signup' | 'recovery' | 'email' | 'invite' | 'email_change';
 
 function CallbackInner() {
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  const centralSignInHref = useCentralLoginUrl(lang, '/play');
   const router = useRouter();
   const searchParams = useSearchParams();
   const [failed, setFailed] = useState(false);
@@ -72,7 +75,7 @@ function CallbackInner() {
         {failed ? (
           <>
             <h1 className="mt-4 text-2xl font-black text-ink">{t('auth.callbackError')}</h1>
-            <Link href="/login?next=/play" className="btn-primary mt-6">{t('auth.login')}</Link>
+            <a href={centralSignInHref} className="btn-primary mt-6">{t('auth.login')}</a>
             <p className="mt-4">
               <Link href="/" className="font-bold text-muted underline underline-offset-4 hover:text-ink">{t('auth.backHome')}</Link>
             </p>

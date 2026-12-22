@@ -4,6 +4,7 @@ import { useLang, type TKey } from '@/lib/i18n';
 import type { AutobusVerdict, RoomState } from '@/lib/protocol';
 import { Avatar } from '@/components/shared/Avatar';
 import { Leaderboard } from '@/components/shared/Leaderboard';
+import { useAvatarSeeds } from '@/lib/use-avatar-seeds';
 
 const VERDICT_LABEL: Record<AutobusVerdict, TKey> = {
   unique: 'game.unique',
@@ -37,6 +38,7 @@ export function RevealView({
   onNextRound: () => void;
 }) {
   const { t } = useLang();
+  const avatarSeeds = useAvatarSeeds(state.players.map((p) => p.id));
   const isHost = state.hostId === state.selfId;
   const reveal = state.reveal;
   if (!reveal) return null;
@@ -78,7 +80,7 @@ export function RevealView({
                     if (player.status === 'waiting') {
                       return (
                         <li key={player.id} className="flex items-center gap-2.5 rounded-xl bg-card2/70 px-3 py-2">
-                          <Avatar name={player.displayName} hue={player.hue} size={30} />
+                          <Avatar name={player.displayName} hue={player.hue} size={30} seed={avatarSeeds[player.id]} />
                           <span className="w-24 shrink-0 truncate text-sm font-bold text-muted">{player.displayName}</span>
                           <span className="chip border-amber/50 text-xs text-amber">⏳ {t('game.waitingBadge')}</span>
                         </li>
@@ -86,7 +88,7 @@ export function RevealView({
                     }
                     return (
                       <li key={player.id} className="flex items-center gap-2.5 rounded-xl bg-card2/70 px-3 py-2">
-                        <Avatar name={player.displayName} hue={player.hue} size={30} />
+                        <Avatar name={player.displayName} hue={player.hue} size={30} seed={avatarSeeds[player.id]} />
                         <span className="w-24 shrink-0 truncate text-sm font-bold text-muted">{player.displayName}</span>
                         {isHost ? (
                           <button
@@ -121,7 +123,7 @@ export function RevealView({
               if (player.status === 'waiting') {
                 return (
                   <li key={player.id} className="flex items-center gap-2.5 rounded-xl bg-card2/70 px-3 py-2.5">
-                    <Avatar name={player.displayName} hue={player.hue} size={34} />
+                    <Avatar name={player.displayName} hue={player.hue} size={34} seed={avatarSeeds[player.id]} />
                     <span className="w-24 shrink-0 truncate text-sm font-bold text-muted">{player.displayName}</span>
                     <span className="chip border-amber/50 text-xs text-amber">⏳ {t('game.waitingBadge')}</span>
                   </li>
@@ -129,7 +131,7 @@ export function RevealView({
               }
               return (
                 <li key={player.id} className="flex items-center gap-2.5 rounded-xl bg-card2/70 px-3 py-2.5">
-                  <Avatar name={player.displayName} hue={player.hue} size={34} />
+                  <Avatar name={player.displayName} hue={player.hue} size={34} seed={avatarSeeds[player.id]} />
                   <span className="w-24 shrink-0 truncate text-sm font-bold text-muted">{player.displayName}</span>
                   {isHost ? (
                     <button
@@ -163,6 +165,7 @@ export function RevealView({
           displayName: entry.displayName,
           score: entry.score,
           hue: playerById.get(entry.playerId)?.hue,
+          seed: avatarSeeds[entry.playerId],
           delta: reveal.results[entry.playerId]?.points,
           waiting: playerById.get(entry.playerId)?.status === 'waiting',
         }))}

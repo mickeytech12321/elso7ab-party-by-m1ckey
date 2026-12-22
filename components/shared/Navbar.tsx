@@ -5,6 +5,10 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useLang } from '@/lib/i18n';
 import { useAuth } from '@/lib/auth-context';
+import { useCentralLoginUrl } from '@/lib/use-central-login-url';
+import { useAvatarSeeds } from '@/lib/use-avatar-seeds';
+import { hueFromSeed } from '@/lib/engine';
+import { Avatar } from '@/components/shared/Avatar';
 import { LogoFull } from '@/components/shared/Logo';
 
 export function Navbar() {
@@ -12,6 +16,9 @@ export function Navbar() {
   const { user, signOut } = useAuth();
   const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
+  // Sign-in lives on the central accounts page; come back to this page.
+  const centralSignInHref = useCentralLoginUrl(lang, pathname || '/');
+  const avatarSeeds = useAvatarSeeds(user ? [user.id] : []);
 
   const links = [
     { id: 'modes', href: '/#modes', label: t('nav.modes') },
@@ -54,7 +61,8 @@ export function Navbar() {
           </button>
           {user ? (
             <>
-              <Link href="/profile" className="btn-ghost hidden min-h-[44px] px-4 py-2 sm:inline-flex">
+              <Link href="/profile" className="btn-ghost hidden min-h-[44px] items-center gap-2 px-4 py-2 sm:inline-flex">
+                <Avatar name={user.displayName} hue={hueFromSeed(user.displayName)} size={26} seed={avatarSeeds[user.id]} />
                 {t('nav.profile')}
               </Link>
               <button type="button" onClick={() => void signOut()} className="btn-ghost hidden min-h-[44px] px-4 py-2 sm:inline-flex">
@@ -62,9 +70,9 @@ export function Navbar() {
               </button>
             </>
           ) : (
-            <Link href="/login" className="btn-ghost hidden min-h-[44px] px-4 py-2 sm:inline-flex">
+            <a href={centralSignInHref} className="btn-ghost hidden min-h-[44px] px-4 py-2 sm:inline-flex">
               {t('nav.login')}
-            </Link>
+            </a>
           )}
           <Link href="/play" className="btn-primary hidden min-h-[44px] px-5 py-2 sm:inline-flex">
             {t('nav.playNow')}
@@ -113,9 +121,9 @@ export function Navbar() {
                 </button>
               </>
             ) : (
-              <Link href="/login" onClick={() => setMenuOpen(false)} className="rounded-xl px-3 py-3 font-bold text-ink hover:bg-card2">
+              <a href={centralSignInHref} onClick={() => setMenuOpen(false)} className="rounded-xl px-3 py-3 font-bold text-ink hover:bg-card2">
                 {t('nav.login')}
-              </Link>
+              </a>
             )}
             <Link href="/play" onClick={() => setMenuOpen(false)} className="btn-primary mt-2">
               {t('nav.playNow')}

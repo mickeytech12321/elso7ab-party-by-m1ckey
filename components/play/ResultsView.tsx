@@ -4,6 +4,7 @@ import { useLang } from '@/lib/i18n';
 import type { RoomState } from '@/lib/protocol';
 import { Avatar } from '@/components/shared/Avatar';
 import { Leaderboard } from '@/components/shared/Leaderboard';
+import { useAvatarSeeds } from '@/lib/use-avatar-seeds';
 
 const CONFETTI = [
   { left: '8%', color: '#2DD4BF', delay: '0s' },
@@ -28,6 +29,7 @@ export function ResultsView({
   onLeave: () => void;
 }) {
   const { t } = useLang();
+  const avatarSeeds = useAvatarSeeds(state.players.map((p) => p.id));
   const isHost = state.hostId === state.selfId;
   const sorted = [...state.players].sort((a, b) => b.score - a.score);
   const winner = sorted.find((p) => p.id === state.winnerId) ?? sorted[0];
@@ -62,7 +64,7 @@ export function ResultsView({
             const rank = sorted.indexOf(player) + 1;
             return (
               <div key={player.id} className="flex w-24 flex-col items-center gap-2">
-                <Avatar name={player.displayName} hue={player.hue} size={rank === 1 ? 64 : 50} />
+                <Avatar name={player.displayName} hue={player.hue} size={rank === 1 ? 64 : 50} seed={avatarSeeds[player.id]} />
                 <p className="w-full truncate text-center font-black text-ink">{player.displayName}</p>
                 <p className="font-black tabular-nums text-teal">{player.score}</p>
                 <div className={`flex w-full items-start justify-center rounded-t-2xl pt-2 text-2xl font-black ${heights[i] ?? 'h-14'} ${rank === 1 ? 'bg-amber/80 text-[#3a2503]' : 'bg-card2 text-muted'}`}>
@@ -76,7 +78,7 @@ export function ResultsView({
 
       <Leaderboard
         selfId={state.selfId}
-        entries={sorted.map((p) => ({ playerId: p.id, displayName: p.displayName, score: p.score, hue: p.hue, waiting: p.status === 'waiting' }))}
+        entries={sorted.map((p) => ({ playerId: p.id, displayName: p.displayName, score: p.score, hue: p.hue, seed: avatarSeeds[p.id], waiting: p.status === 'waiting' }))}
       />
 
       <div className="flex flex-col gap-3 sm:flex-row">

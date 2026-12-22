@@ -1,7 +1,7 @@
 /**
- * Supabase auth helpers. Mirrors the Khed3a pattern: Turnstile token is
- * passed as captchaToken in signIn/signUp options; email auth is disabled
- * in the UI when no Turnstile site key is configured.
+ * Supabase auth helpers. Sign-in itself lives ONLY on the central
+ * accounts page (see lib/central-auth.ts) — this module keeps session
+ * reads, profile ensuring and sign-out.
  */
 
 import type { Session, User } from '@supabase/supabase-js';
@@ -58,74 +58,10 @@ export async function ensureProfile(user: PartyUser): Promise<void> {
   }
 }
 
-export function callbackUrl(next: string): string {
-  if (typeof window === 'undefined') return `/auth/callback?next=${encodeURIComponent(next)}`;
-  return `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`;
-}
-
-export async function signInWithPassword(email: string, password: string, captchaToken: string): Promise<void> {
-  const supabase = getSupabase();
-  if (!supabase) throw new Error('auth-not-configured');
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email,
-    password,
-    options: { captchaToken },
-  });
-  if (error) throw error;
-  const user = userFromSession(data.session);
-  if (user) await ensureProfile(user);
-}
-
-export async function signUpWithPassword(
-  email: string,
-  password: string,
-  displayName: string,
-  captchaToken: string,
-  next: string,
-): Promise<{ needsConfirmation: boolean }> {
-  const supabase = getSupabase();
-  if (!supabase) throw new Error('auth-not-configured');
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password,
-    options: {
-      captchaToken,
-      emailRedirectTo: callbackUrl(next),
-      data: { display_name: displayName },
-    },
-  });
-  if (error) throw error;
-  const user = userFromSession(data.session);
-  if (user) await ensureProfile(user);
-  return { needsConfirmation: !data.session };
-}
-
-export async function signInWithGoogle(next: string): Promise<void> {
-  const supabase = getSupabase();
-  if (!supabase) throw new Error('auth-not-configured');
-  const { error } = await supabase.auth.signInWithOAuth({
-    provider: 'google',
-    options: { redirectTo: callbackUrl(next) },
-  });
-  if (error) throw error;
-}
-
 export async function signOut(): Promise<void> {
   const supabase = getSupabase();
   if (!supabase) return;
   await supabase.auth.signOut();
-}
-
-export type AuthErrorKind = 'invalid' | 'exists' | 'weak' | 'captcha' | 'email' | 'generic';
-
-export function classifyAuthError(error: unknown): AuthErrorKind {
-  const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-  if (message.includes('captcha')) return 'captcha';
-  if (message.includes('invalid login credentials') || message.includes('invalid credentials')) return 'invalid';
-  if (message.includes('already registered') || message.includes('already exists') || message.includes('user already')) return 'exists';
-  if (message.includes('password') && (message.includes('short') || message.includes('weak') || message.includes('least'))) return 'weak';
-  if (message.includes('valid email') || message.includes('invalid email') || message.includes('email address')) return 'email';
-  return 'generic';
 }
 
 export { isSupabaseConfigured };

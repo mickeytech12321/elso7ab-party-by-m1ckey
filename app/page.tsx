@@ -102,18 +102,6 @@ export default function HomePage() {
               <Link href="/play?mode=trivia" className="btn-amber px-5 py-2">{t('modes.play')}</Link>
             </div>
           </article>
-          <article className="card relative p-6 opacity-70">
-            <span className="chip absolute end-4 top-4 border-amber/50 text-amber">{t('modes.soon')}</span>
-            <div className="text-5xl grayscale" aria-hidden="true">🕵️</div>
-            <h3 className="mt-3 text-2xl font-black text-ink">{t('modes.impostor.name')}</h3>
-            <p className="mt-2 font-semibold leading-relaxed text-muted">{t('modes.impostor.desc')}</p>
-          </article>
-          <article className="card relative p-6 opacity-70">
-            <span className="chip absolute end-4 top-4 border-amber/50 text-amber">{t('modes.soon')}</span>
-            <div className="text-5xl grayscale" aria-hidden="true">🎨</div>
-            <h3 className="mt-3 text-2xl font-black text-ink">{t('modes.draw.name')}</h3>
-            <p className="mt-2 font-semibold leading-relaxed text-muted">{t('modes.draw.desc')}</p>
-          </article>
         </div>
       </section>
 

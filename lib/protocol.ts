@@ -17,6 +17,8 @@ export interface RoomSettings {
   triviaSeconds: number;
   wagerEnabled: boolean;
   allLetters: boolean;
+  /** Autobus letter source: Arabic letters (default) or English letters. */
+  letterLang: 'ar' | 'en';
 }
 
 export const DEFAULT_SETTINGS: RoomSettings = {
@@ -28,6 +30,7 @@ export const DEFAULT_SETTINGS: RoomSettings = {
   triviaSeconds: 30,
   wagerEnabled: true,
   allLetters: false,
+  letterLang: 'ar',
 };
 
 export type PlayerStatus = 'active' | 'waiting';

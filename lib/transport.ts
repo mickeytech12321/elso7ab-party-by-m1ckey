@@ -284,13 +284,13 @@ export class MockTransport implements RealtimeTransport {
       playerCount: 1,
       maxPlayers: MAX_PLAYERS,
       full: false,
-      settings: { mode: 'autobus', packId: 'autobus-classic', rounds: 3, roundSeconds: 60, graceSeconds: 10, triviaSeconds: 30, wagerEnabled: true, allLetters: false },
+      settings: { mode: 'autobus', packId: 'autobus-classic', rounds: 3, roundSeconds: 60, graceSeconds: 10, triviaSeconds: 30, wagerEnabled: true, allLetters: false, letterLang: 'ar' },
     };
   }
 
   async joinRoom(code: string, displayName: string): Promise<void> {
     if (!isValidRoomCode(code)) throw new TransportError('ROOM_NOT_FOUND', 'Room not found');
-    const settings: RoomSettings = { mode: 'autobus', packId: 'autobus-classic', rounds: 3, roundSeconds: 60, graceSeconds: 10, triviaSeconds: 30, wagerEnabled: true, allLetters: false };
+    const settings: RoomSettings = { mode: 'autobus', packId: 'autobus-classic', rounds: 3, roundSeconds: 60, graceSeconds: 10, triviaSeconds: 30, wagerEnabled: true, allLetters: false, letterLang: 'ar' };
     this.room = this.newRoom(code, settings, displayName, false);
     this.emitState();
     this.scheduleBotsJoin(2);
@@ -511,7 +511,7 @@ export class MockTransport implements RealtimeTransport {
     room.reveal = undefined;
     room.phase = 'playing';
     if (room.settings.mode === 'autobus') {
-      room.letter = drawLetter(room.settings.allLetters, room.usedLetters);
+      room.letter = drawLetter(room.settings.allLetters, room.usedLetters, Math.random, room.settings.letterLang ?? 'ar');
       room.usedLetters.push(room.letter);
       room.endsAt = Date.now() + room.settings.roundSeconds * 1000;
       room.graceEndsAt = 0;

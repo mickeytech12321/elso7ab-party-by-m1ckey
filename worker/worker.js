@@ -83,10 +83,13 @@ function answersMatch(answer, accepted) {
    L1 per-room DO storage, L2 a shared Workers KV namespace every room
    reads/writes (key: category|letter|normalized answer), so a verdict
    paid for in one room is free in every other room. Cache reads/writes
-   are best-effort and never block judging. Any AI failure (timeout,
-   quota, parse) falls back to the deterministic startsWithLetter
-   judging — the game never blocks on AI. Host override remains the
-   final word. Trivia is untouched. */
+   are best-effort and never block judging. Provider chain per category:
+   Workers AI (llama-3.3-70b) -> Gemini 3.1 Flash-Lite -> Gemini 3.5
+   Flash-Lite -> deterministic startsWithLetter judging. Any provider
+   failure (429/quota, timeout, 5xx, parse) moves to the next link; the
+   game never blocks on AI. Gemini needs the GEMINI_API_KEY Worker
+   secret; absent secret skips Gemini silently. Host override remains
+   the final word. Trivia is untouched. */
 const JUDGE_MODEL_DEFAULT = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 // Estimated Neurons per million tokens (in/out) for usage reporting only.
 const JUDGE_NEURONS_PER_M = {
@@ -181,6 +184,79 @@ async function judgeCategory(ai, model, categoryName, letter, answers, timeoutMs
 function judgeCacheKey(categoryName, letter, answer) {
   return `${categoryName}|${letter}|${normalizeArabic(answer)}`;
 }
+
+/* Gemini fallback links. Same prompt + verdict schema as Workers AI.
+   Free tier: 500 requests/day per model, 15 RPM — the chain makes at
+   most one call per model per category, no retries, no extra fan-out.
+   The key comes only from the GEMINI_API_KEY Worker secret and is never
+   logged or returned to clients. */
+const GEMINI_JUDGE_MODELS = [
+  { model: 'gemini-3.1-flash-lite', provider: 'gemini-3.1' },
+  { model: 'gemini-3.5-flash-lite', provider: 'gemini-3.5' },
+];
+
+async function judgeCategoryGemini(apiKey, model, categoryName, letter, answers, timeoutMs = 8000, fetchImpl = fetch) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res;
+  try {
+    res = await fetchImpl(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: JUDGE_SYSTEM }] },
+          contents: [{ role: 'user', parts: [{ text: judgeUserPrompt(categoryName, letter, answers) }] }],
+          generationConfig: { temperature: 0, maxOutputTokens: 1200 },
+        }),
+        signal: controller.signal,
+      },
+    );
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw new Error('gemini judge timeout');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.ok) throw new Error(`gemini judge http ${res.status}`);
+  const body = await res.json().catch(() => null);
+  const parts = body?.candidates?.[0]?.content?.parts || [];
+  const text = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('');
+  const verdicts = parseJudgeVerdicts(text, answers.length);
+  if (!verdicts) { const e = new Error('gemini judge parse failure'); e.raw = text.slice(0, 800); throw e; }
+  return { verdicts, usage: body?.usageMetadata || null, raw: text };
+}
+
+/* One category batch through the provider chain. Returns the first
+   provider that produces parseable verdicts; throws the last error when
+   every link fails (caller then uses deterministic judging). */
+async function judgeCategoryChain(env, model, categoryName, letter, answers, timeoutMs = 8000, fetchImpl = fetch) {
+  const attempts = [];
+  if (env.AI) {
+    try {
+      const r = await judgeCategory(env.AI, model, categoryName, letter, answers, timeoutMs);
+      return { ...r, provider: 'workers-ai', attempts };
+    } catch (e) {
+      attempts.push({ provider: 'workers-ai', error: String(e?.message || e).slice(0, 120) });
+    }
+  }
+  if (env.GEMINI_API_KEY) {
+    for (const link of GEMINI_JUDGE_MODELS) {
+      try {
+        const r = await judgeCategoryGemini(env.GEMINI_API_KEY, link.model, categoryName, letter, answers, timeoutMs, fetchImpl);
+        return { ...r, provider: link.provider, attempts };
+      } catch (e) {
+        attempts.push({ provider: link.provider, error: String(e?.message || e).slice(0, 120) });
+      }
+    }
+  }
+  const err = new Error('all judge providers failed');
+  err.attempts = attempts;
+  throw err;
+}
+
+export { judgeCategoryChain, judgeCategoryGemini, parseJudgeVerdicts };
 
 /* ---------------- JWT verification (Supabase JWKS) ---------------- */
 let jwksCache = { keys: null, at: 0 };
@@ -798,7 +874,7 @@ export class PartyRoom {
   async reveal() {
     const room = this.room;
     if (room.phase !== 'playing' && room.phase !== 'grace') return;
-    if (room.settings.mode === 'autobus' && this.env.AI && !room.judgeInfo) {
+    if (room.settings.mode === 'autobus' && (this.env.AI || this.env.GEMINI_API_KEY) && !room.judgeInfo) {
       room.phase = 'judging';
       room.judgingStartedAt = Date.now();
       room.endsAt = 0;
@@ -825,7 +901,13 @@ export class PartyRoom {
     const room = this.room;
     const model = this.env.AI_JUDGE_MODEL || JUDGE_MODEL_DEFAULT;
     const started = Date.now();
-    const info = { usedAi: false, calls: 0, cached: 0, sharedCached: 0, judged: 0, estNeurons: 0, ms: 0, model, fallback: false };
+    const info = {
+      usedAi: false, calls: 0, cached: 0, sharedCached: 0, judged: 0,
+      estNeurons: 0, ms: 0, model, fallback: false,
+      // Which provider judged each category (observability only).
+      provider: 'deterministic',
+      providers: { 'workers-ai': 0, 'gemini-3.1': 0, 'gemini-3.5': 0, cache: 0, deterministic: 0 },
+    };
     room.judgeInfo = info;
     const players = Object.values(room.players).filter((p) => p.status === 'active');
     let cache = {};
@@ -876,13 +958,17 @@ export class PartyRoom {
           }
         });
       }
-      if (!toJudge.length) return;
-      const { verdicts, usage } = await judgeCategory(
-        this.env.AI, model, c.name, room.letter, toJudge.map((e) => e.ans), 8000,
+      if (!toJudge.length) {
+        if (byKey.size) info.providers.cache++;
+        return;
+      }
+      const { verdicts, usage, provider } = await judgeCategoryChain(
+        this.env, model, c.name, room.letter, toJudge.map((e) => e.ans), 8000,
       );
       info.calls++;
+      info.providers[provider] = (info.providers[provider] || 0) + 1;
       info.judged += toJudge.reduce((n, e) => n + e.pids.length, 0);
-      const rates = JUDGE_NEURONS_PER_M[model];
+      const rates = provider === 'workers-ai' ? JUDGE_NEURONS_PER_M[model] : null;
       if (rates && usage) {
         info.estNeurons += Math.round(
           ((usage.prompt_tokens || 0) * rates[0] + (usage.completion_tokens || 0) * rates[1]) / 1e6,
@@ -897,8 +983,15 @@ export class PartyRoom {
     };
 
     const settled = await Promise.allSettled(room.categories.map(judgeOneCategory));
-    if (settled.some((r) => r.status === 'rejected')) info.fallback = true;
+    const rejected = settled.filter((r) => r.status === 'rejected').length;
+    if (rejected) {
+      info.fallback = true;
+      info.providers.deterministic += rejected;
+    }
     info.usedAi = info.calls > 0 || info.cached > 0 || info.sharedCached > 0;
+    // Summary provider: the link that judged the most categories.
+    info.provider = Object.entries(info.providers)
+      .sort((a, b) => b[1] - a[1])[0]?.[0] || 'deterministic';
     // Publish fresh verdicts to the shared cache for every other room.
     // Fire-and-forget: a failed/over-limit KV write never blocks reveal.
     if (shared && sharedWrites.length) {

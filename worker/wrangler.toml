@@ -1,6 +1,10 @@
-# Reference config. Actual deploys run through scripts/deploy.mjs (Cloudflare
-# connector multipart upload), which sets the same bindings + the
-# SUPABASE_SERVICE_KEY secret (fetched at deploy time, never stored here).
+# Reference config. Actual deploys run through scripts/deploy-worker.mjs
+# (Cloudflare connector multipart upload), which sets the same bindings +
+# the SUPABASE_SERVICE_KEY secret (fetched at deploy time, never stored
+# here) and preserves dashboard-set secrets via keep_bindings.
+# Optional secret: GEMINI_API_KEY enables the Gemini judge fallback chain
+# (Workers AI -> gemini-3.1-flash-lite -> gemini-3.5-flash-lite ->
+# deterministic). Set it in the Cloudflare dashboard; never commit it.
 name = "elso7ab-rooms"
 main = "worker.js"
 compatibility_date = "2025-06-01"

@@ -38,6 +38,9 @@ const workerSource = readFileSync(new URL('../worker/worker.js', import.meta.url
 const metadata = {
   main_module: 'worker.js',
   compatibility_date: '2025-06-01',
+  // Preserve dashboard-set secrets (e.g. GEMINI_API_KEY for the judge
+  // fallback chain) across deploys; explicit bindings below still win.
+  keep_bindings: ['secret_text'],
   bindings: [
     { type: 'durable_object_namespace', name: 'PARTY_ROOM', class_name: 'PartyRoom' },
     { type: 'ai', name: 'AI' },

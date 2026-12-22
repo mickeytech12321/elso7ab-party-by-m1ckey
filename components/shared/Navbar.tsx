@@ -20,15 +20,13 @@ export function Navbar() {
   const centralSignInHref = useCentralLoginUrl(lang, pathname || '/');
   const avatarSeeds = useAvatarSeeds(user ? [user.id] : []);
 
+  // Play hub (/modes) is the single play entry: online, pass & play, offline.
   const links = [
-    { id: 'modes', href: '/#modes', label: t('nav.modes') },
     { id: 'how', href: '/how-to-play', label: t('nav.how') },
     { id: 'packs', href: '/#packs', label: t('nav.packs') },
-    { id: 'solo', href: '/solo', label: t('nav.solo') },
-    { id: 'local', href: '/local', label: t('nav.local') },
   ];
 
-  const isActive = (href: string) => href !== '/#modes' && href !== '/#packs' && pathname === href;
+  const isActive = (href: string) => href !== '/#packs' && pathname === href;
 
   return (
     <header className="fixed inset-x-0 top-0 z-50 border-b border-line/70 bg-bg/85 backdrop-blur-md">

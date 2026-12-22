@@ -5,6 +5,7 @@ import { useLang } from '@/lib/i18n';
 import type { RoomState } from '@/lib/protocol';
 import { Avatar } from '@/components/shared/Avatar';
 import { TimerBar } from '@/components/shared/TimerBar';
+import { useAvatarSeeds } from '@/lib/use-avatar-seeds';
 
 export function TriviaRoundView({
   state,
@@ -14,6 +15,7 @@ export function TriviaRoundView({
   onSubmit: (answer: string, wager: number) => void;
 }) {
   const { t } = useLang();
+  const avatarSeeds = useAvatarSeeds(state.players.map((p) => p.id));
   const [answer, setAnswer] = useState('');
   const [wager, setWager] = useState(5);
   const [submitted, setSubmitted] = useState(false);
@@ -99,7 +101,7 @@ export function TriviaRoundView({
         <ul className="flex flex-wrap gap-2">
           {state.players.map((player) => (
             <li key={player.id} className="chip min-h-[40px]">
-              <Avatar name={player.displayName} hue={player.hue} size={24} />
+              <Avatar name={player.displayName} hue={player.hue} size={24} seed={avatarSeeds[player.id]} />
               <span className="max-w-[120px] truncate">{player.displayName}</span>
               {player.status === 'waiting' ? (
                 <span className="text-amber">⏳ {t('game.waitingBadge')}</span>

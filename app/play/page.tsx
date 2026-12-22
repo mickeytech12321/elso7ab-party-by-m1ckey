@@ -2,13 +2,23 @@
 
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { useLang } from '@/lib/i18n';
 import { useAuth } from '@/lib/auth-context';
 import { bundledContent, loadContent, type PartyContent } from '@/lib/content';
 import { DEFAULT_SETTINGS, type RoomSettings, type RoomState } from '@/lib/protocol';
 import { createTransport, TransportError, type RealtimeTransport } from '@/lib/transport';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import {
+  centralLoginUrl,
+  clearCentralRedirect,
+  clearPendingJoin,
+  markCentralRedirect,
+  readPendingJoin,
+  savePendingJoin,
+  wasCentralRedirected,
+} from '@/lib/central-auth';
+import { useCentralLoginUrl } from '@/lib/use-central-login-url';
 import { loadDisplayName, saveDisplayName, saveLocalMatch } from '@/lib/persistence';
 import { SettingsForm } from '@/components/play/SettingsForm';
 import { LobbyView } from '@/components/play/LobbyView';
@@ -23,21 +33,29 @@ type Screen = 'entry' | 'room' | 'full' | 'closed';
 const ACTIVE_ROOM_KEY = 'elso7ab-active-room';
 
 function PlayInner() {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const { user, loading, configured } = useAuth();
-  const router = useRouter();
   const searchParams = useSearchParams();
+
+  // Invite deep link (QR scan / shared link): ?join=CODE (legacy ?code= too).
+  const deepLinkRaw = searchParams.get('join') ?? searchParams.get('code') ?? '';
+  const deepLinkCode = normalizeRoomCode(deepLinkRaw);
+  const hasDeepLink = deepLinkRaw.trim().length > 0;
 
   const [content, setContent] = useState<PartyContent>(() => bundledContent());
   const [screen, setScreen] = useState<Screen>('entry');
-  const [tab, setTab] = useState<'create' | 'join'>('create');
+  const [tab, setTab] = useState<'create' | 'join'>(() =>
+    searchParams.get('join') || searchParams.get('code') ? 'join' : 'create',
+  );
   const [settings, setSettings] = useState<RoomSettings>(() => {
     const modeParam = searchParams.get('mode');
     if (modeParam === 'trivia') return { ...DEFAULT_SETTINGS, mode: 'trivia', packId: 'trivia-general', rounds: 10 };
     return { ...DEFAULT_SETTINGS };
   });
   const [displayName, setDisplayName] = useState('');
-  const [joinCode, setJoinCode] = useState(() => normalizeRoomCode(searchParams.get('code') ?? ''));
+  const [joinCode, setJoinCode] = useState(() =>
+    normalizeRoomCode(searchParams.get('join') ?? searchParams.get('code') ?? ''),
+  );
   const [busy, setBusy] = useState<'create' | 'join' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [roomState, setRoomState] = useState<RoomState | null>(null);
@@ -54,15 +72,37 @@ function PlayInner() {
   useEffect(() => {
     displayNameRef.current = displayName;
   }, [displayName]);
+  const langRef = useRef(lang);
+  useEffect(() => {
+    langRef.current = lang;
+  }, [lang]);
+
+  const deepLinkInvalid = hasDeepLink && !isValidRoomCode(deepLinkCode);
+  const shownError = error ?? (deepLinkInvalid ? t('room.notFound') : null);
 
   const isDemo = !configured;
 
-  // Auth gate: production requires a Supabase session.
+  // Central-login CTA for the signed-out entry screen; a deep link keeps
+  // its room code through the round trip.
+  const signInReturnPath = isValidRoomCode(deepLinkCode)
+    ? `/play?join=${deepLinkCode}`
+    : '/play';
+  const centralSignInHref = useCentralLoginUrl(lang, signInReturnPath);
+
+  // Signed-out deep link (QR scan): remember the room and go straight to
+  // the central accounts page — sign-in there bounces back into the room.
+  // Loop-guarded: coming back still signed out shows the CTA instead.
   useEffect(() => {
-    if (configured && !loading && !user) {
-      router.replace('/login?next=/play');
+    if (!configured || loading || user || !hasDeepLink) return;
+    if (!isValidRoomCode(deepLinkCode)) {
+      clearPendingJoin();
+      return;
     }
-  }, [configured, loading, user, router]);
+    savePendingJoin(deepLinkCode);
+    if (wasCentralRedirected(deepLinkCode)) return;
+    markCentralRedirect(deepLinkCode);
+    window.location.replace(centralLoginUrl(lang, `/play?join=${deepLinkCode}`));
+  }, [configured, loading, user, hasDeepLink, deepLinkCode, lang]);
 
   useEffect(() => {
     let alive = true;
@@ -96,6 +136,9 @@ function PlayInner() {
           } else {
             // Remember the room so a page refresh rejoins the same seat.
             window.sessionStorage.setItem(ACTIVE_ROOM_KEY, msg.payload.state.code);
+            // We're in — the invite deep link has done its job.
+            clearPendingJoin();
+            clearCentralRedirect();
             setScreen('room');
           }
           if (msg.payload.state.phase === 'finished' && transport.kind === 'mock') {
@@ -123,10 +166,22 @@ function PlayInner() {
           if (code === 'ROOM_FULL' || code === 'SERVICE_BUSY') {
             setScreen('full');
           } else if (code === 'ROOM_CLOSED' || code === 'ROOM_NOT_FOUND') {
+            clearPendingJoin();
             setClosedReason(code);
             setScreen('closed');
           } else if (code === 'UNAUTHORIZED') {
-            router.replace('/login?next=/play');
+            // Session expired mid-flight: sign in centrally and come back
+            // to the same room when we know it.
+            const known =
+              readPendingJoin() ??
+              normalizeRoomCode(window.sessionStorage.getItem(ACTIVE_ROOM_KEY) ?? '');
+            if (isValidRoomCode(known)) {
+              savePendingJoin(known);
+              markCentralRedirect(known);
+              window.location.replace(centralLoginUrl(langRef.current, `/play?join=${known}`));
+            } else {
+              window.location.replace(centralLoginUrl(langRef.current, '/play'));
+            }
           }
         }
       });
@@ -134,7 +189,7 @@ function PlayInner() {
       setTransport(transport);
     }
     return transportRef.current;
-  }, [router]);
+  }, [setRoomState, setClosedReason, setScreen, setTransport]);
 
   useEffect(() => {
     return () => {
@@ -173,13 +228,14 @@ function PlayInner() {
       }
       if (err instanceof TransportError && err.code === 'ROOM_NOT_FOUND') {
         window.sessionStorage.removeItem(ACTIVE_ROOM_KEY);
+        clearPendingJoin();
         if (!silent) setError(t('room.notFound'));
         return false;
       }
       if (!silent) setError(err instanceof Error ? err.message : t('common.error'));
       return false;
     }
-  }, [effectiveName, getTransport, t]);
+  }, [effectiveName, getTransport, t, setError, setScreen]);
 
   const handleJoin = async () => {
     const code = normalizeRoomCode(joinCode);
@@ -197,8 +253,10 @@ function PlayInner() {
       }
       await attemptJoin(code);
     } catch (err) {
-      if (err instanceof TransportError && err.code === 'ROOM_NOT_FOUND') setError(t('room.notFound'));
-      else if (err instanceof TransportError && (err.code === 'ROOM_FULL' || err.code === 'SERVICE_BUSY')) setScreen('full');
+      if (err instanceof TransportError && err.code === 'ROOM_NOT_FOUND') {
+        clearPendingJoin();
+        setError(t('room.notFound'));
+      } else if (err instanceof TransportError && (err.code === 'ROOM_FULL' || err.code === 'SERVICE_BUSY')) setScreen('full');
       else setError(err instanceof Error ? err.message : t('common.error'));
     } finally {
       setBusy(null);
@@ -231,19 +289,56 @@ function PlayInner() {
     setTransport(null);
     setRoomState(null);
     setScreen('entry');
-  }, []);
+  }, [setTransport, setRoomState, setScreen]);
 
-  // After a refresh, silently rejoin the room this tab was in (the server
-  // restores the seat, score and submissions for reconnecting players).
-  const restoreAttemptedRef = useRef(false);
+  // Invite deep link / pending join: once signed in, go straight into the
+  // room (scanning into a running match lands in the waiting state and
+  // activates next round — server-side). Otherwise, after a refresh,
+  // silently rejoin the room this tab was in (the server restores the
+  // seat, score and submissions for reconnecting players).
+  const autoJoinAttemptedRef = useRef(false);
   useEffect(() => {
-    if (!configured || loading || !user || restoreAttemptedRef.current) return;
-    restoreAttemptedRef.current = true;
+    if (!configured || loading || !user || autoJoinAttemptedRef.current) return;
+    autoJoinAttemptedRef.current = true;
+    if (hasDeepLink && !isValidRoomCode(deepLinkCode)) {
+      clearPendingJoin();
+      return;
+    }
+    const invite = isValidRoomCode(deepLinkCode) ? deepLinkCode : readPendingJoin();
+    if (invite) {
+      setJoinCode(invite);
+      setTab('join');
+      void (async () => {
+        try {
+          const check = await getTransport().checkRoom(invite);
+          if (check.full) {
+            setScreen('full');
+            return;
+          }
+        } catch (err) {
+          if (err instanceof TransportError && err.code === 'ROOM_NOT_FOUND') {
+            clearPendingJoin();
+            setError(t('room.notFound'));
+            return;
+          }
+          if (
+            err instanceof TransportError &&
+            (err.code === 'ROOM_FULL' || err.code === 'SERVICE_BUSY')
+          ) {
+            setScreen('full');
+            return;
+          }
+          // fall through to the join attempt for a definitive answer
+        }
+        await attemptJoin(invite);
+      })();
+      return;
+    }
     const saved = normalizeRoomCode(window.sessionStorage.getItem(ACTIVE_ROOM_KEY) ?? '');
     if (!isValidRoomCode(saved)) return;
     setJoinCode(saved);
     void attemptJoin(saved, true);
-  }, [configured, loading, user, attemptJoin]);
+  }, [configured, loading, user, hasDeepLink, deepLinkCode, attemptJoin, getTransport, t]);
 
   // Celebrate the waiting -> active transition when the next round starts.
   useEffect(() => {
@@ -376,6 +471,39 @@ function PlayInner() {
     );
   }
 
+  // Signed out: online play needs the unified account — sign-in happens
+  // on the central accounts page only (no in-game form). Solo/local stay
+  // free below.
+  if (configured && !user) {
+    return (
+      <main className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
+        <h1 className="text-center text-3xl font-black text-ink sm:text-4xl">{t('play.title')}</h1>
+        <p className="mt-2 text-center font-semibold text-muted">{t('play.sub')}</p>
+        <div className="card animate-pop mt-6 p-6 text-center sm:p-8" data-testid="central-signin-card">
+          <p className="text-5xl" aria-hidden="true">🚌</p>
+          <h2 className="mt-3 text-2xl font-black text-ink">{t('auth.centralTitle')}</h2>
+          <p className="mx-auto mt-2 max-w-md font-semibold leading-relaxed text-muted">
+            {t('play.needLogin')}
+          </p>
+          <p className="mx-auto mt-1 max-w-md text-sm font-semibold leading-relaxed text-muted">
+            {t('auth.centralText')}
+          </p>
+          {shownError && (
+            <p role="alert" className="mt-4 rounded-2xl bg-coral/10 px-4 py-3 font-bold text-coral">{shownError}</p>
+          )}
+          <a href={centralSignInHref} data-testid="central-signin" className="btn-primary mt-5 w-full text-lg">
+            {t('auth.goSignIn')}
+          </a>
+          <p className="mt-3 text-sm font-semibold text-muted">{t('auth.oneAccount')}</p>
+        </div>
+        <div className="mt-5 flex flex-col justify-center gap-3 sm:flex-row">
+          <Link href="/solo" className="btn-ghost flex-1">🎯 {t('play.soloLink')}</Link>
+          <Link href="/local" className="btn-ghost flex-1">📱 {t('play.localLink')}</Link>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
       <h1 className="text-center text-3xl font-black text-ink sm:text-4xl">{t('play.title')}</h1>
@@ -422,8 +550,8 @@ function PlayInner() {
           </button>
         </div>
 
-        {error && (
-          <p role="alert" className="mt-4 rounded-2xl bg-coral/10 px-4 py-3 text-center font-bold text-coral">{error}</p>
+        {shownError && (
+          <p role="alert" className="mt-4 rounded-2xl bg-coral/10 px-4 py-3 text-center font-bold text-coral">{shownError}</p>
         )}
 
         {tab === 'create' ? (

@@ -1,10 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import { useLang } from '@/lib/i18n';
 import type { PartyContent } from '@/lib/content';
 import type { RoomSettings, RoomState } from '@/lib/protocol';
 import { MAX_PLAYERS } from '@/lib/room-code';
+import { inviteUrlFor } from '@/lib/central-auth';
+import { useCanonicalOrigin } from '@/lib/use-central-login-url';
+import { useAvatarSeeds } from '@/lib/use-avatar-seeds';
 import { Avatar } from '@/components/shared/Avatar';
 import { SettingsForm } from '@/components/play/SettingsForm';
 
@@ -25,14 +29,41 @@ export function LobbyView({
 }) {
   const { t } = useLang();
   const [copied, setCopied] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const origin = useCanonicalOrigin();
+  const inviteUrl = inviteUrlFor(state.code, origin);
   const isHost = state.hostId === state.selfId;
   const self = state.players.find((p) => p.id === state.selfId);
+  const avatarSeeds = useAvatarSeeds(state.players.map((p) => p.id));
 
-  const copyCode = async () => {
+  // Room QR code: encodes the invite deep link, generated locally.
+  // Preview deployments encode their own origin so scans land back here;
+  // production (and its project host) encode the public origin.
+  useEffect(() => {
+    let active = true;
+    void QRCode.toDataURL(inviteUrl, { width: 480, margin: 2, errorCorrectionLevel: 'M' })
+      .then((dataUrl) => {
+        if (active) setQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [inviteUrl]);
+
+  const copyText = async (text: string, type: 'code' | 'link') => {
     try {
-      await navigator.clipboard.writeText(state.code);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      await navigator.clipboard.writeText(text);
+      if (type === 'code') {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 2000);
+      } else {
+        setCopiedLink(true);
+        window.setTimeout(() => setCopiedLink(false), 2000);
+      }
     } catch {
       // clipboard unavailable
     }
@@ -41,14 +72,45 @@ export function LobbyView({
   return (
     <div className="flex flex-col gap-4">
       <div className="card p-5 text-center sm:p-7">
-        <p className="font-bold text-muted">{t('lobby.code')}</p>
-        <p data-testid="room-code" className="mt-1 text-5xl font-black tracking-[0.2em] text-teal sm:text-6xl" dir="ltr">
-          {state.code}
-        </p>
-        <button type="button" onClick={() => void copyCode()} className="btn-ghost mt-4 min-h-[44px] px-5 py-2">
-          📋 {copied ? t('lobby.copied') : t('lobby.copy')}
-        </button>
-        <p className="mt-3 font-semibold text-muted">{t('lobby.waitingPlayers')}</p>
+        <div className="flex flex-col items-center gap-5 sm:flex-row sm:justify-between sm:text-start">
+          <div className="text-center sm:text-start">
+            <p className="font-bold text-muted">{t('lobby.code')}</p>
+            <p data-testid="room-code" className="mt-1 text-5xl font-black tracking-[0.2em] text-teal sm:text-6xl" dir="ltr">
+              {state.code}
+            </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 sm:justify-start">
+              <button type="button" onClick={() => void copyText(state.code, 'code')} className="btn-ghost min-h-[44px] px-5 py-2">
+                📋 {copied ? t('lobby.copied') : t('lobby.copy')}
+              </button>
+              <button
+                type="button"
+                data-testid="copy-invite-link"
+                onClick={() => void copyText(inviteUrl, 'link')}
+                className="btn-ghost min-h-[44px] px-5 py-2"
+              >
+                🔗 {copiedLink ? t('lobby.linkCopied') : t('lobby.copyLink')}
+              </button>
+            </div>
+            <p className="mt-3 font-semibold text-muted">{t('lobby.waitingPlayers')}</p>
+          </div>
+          {qrDataUrl && (
+            <div className="flex shrink-0 flex-col items-center gap-2">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={qrDataUrl}
+                alt={`${t('lobby.qrAlt')} ${state.code}`}
+                data-testid="room-qr"
+                data-invite-url={inviteUrl}
+                className="h-40 w-40 rounded-2xl bg-white p-2"
+                width={160}
+                height={160}
+              />
+              <p className="max-w-[11rem] text-center text-xs font-bold text-muted">
+                {t('lobby.qrCaption')}
+              </p>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="card p-5 sm:p-6">
@@ -58,7 +120,7 @@ export function LobbyView({
         <ul data-testid="player-list" className="flex flex-col gap-2">
           {state.players.map((player) => (
             <li key={player.id} className="flex items-center gap-3 rounded-2xl bg-card2/70 px-3 py-2.5">
-              <Avatar name={player.displayName} hue={player.hue} size={40} />
+              <Avatar name={player.displayName} hue={player.hue} size={40} seed={avatarSeeds[player.id]} />
               <span className="min-w-0 flex-1 truncate font-bold text-ink">
                 {player.displayName}
                 {player.id === state.selfId && <span className="ms-1.5 text-xs text-teal">({t('lobby.you')})</span>}

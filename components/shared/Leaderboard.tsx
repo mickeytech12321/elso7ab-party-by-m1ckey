@@ -9,6 +9,7 @@ export interface LeaderboardEntry {
   displayName: string;
   score: number;
   hue?: number;
+  seed?: string | null;
   delta?: number;
   waiting?: boolean;
 }
@@ -27,7 +28,7 @@ export function Leaderboard({ entries, selfId }: { entries: LeaderboardEntry[]; 
             className={`flex items-center gap-3 rounded-2xl px-3 py-2.5 ${entry.playerId === selfId ? 'bg-teal/10 ring-1 ring-teal/40' : 'bg-card2/70'}`}
           >
             <span className="w-8 text-center text-lg" aria-hidden="true">{medals[i] ?? `#${i + 1}`}</span>
-            <Avatar name={entry.displayName} hue={entry.hue ?? hueFromSeed(entry.displayName)} size={36} />
+            <Avatar name={entry.displayName} hue={entry.hue ?? hueFromSeed(entry.displayName)} size={36} seed={entry.seed} />
             <span className="min-w-0 flex-1 truncate font-bold text-ink">
               {entry.displayName}
               {entry.playerId === selfId && <span className="ms-1.5 text-xs font-bold text-teal">({t('lobby.you')})</span>}

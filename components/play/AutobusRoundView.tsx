@@ -6,6 +6,7 @@ import type { RoomState } from '@/lib/protocol';
 import { isFilled } from '@/lib/normalize';
 import { Avatar } from '@/components/shared/Avatar';
 import { TimerBar } from '@/components/shared/TimerBar';
+import { useAvatarSeeds } from '@/lib/use-avatar-seeds';
 
 export function AutobusRoundView({
   state,
@@ -17,6 +18,7 @@ export function AutobusRoundView({
   onPressComplete: () => void;
 }) {
   const { t } = useLang();
+  const avatarSeeds = useAvatarSeeds(state.players.map((p) => p.id));
   const categories = state.round.categories ?? [];
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const roundKey = `${state.matchId}-${state.round.index}`;
@@ -113,7 +115,7 @@ export function AutobusRoundView({
         <ul className="flex flex-wrap gap-2">
           {state.players.map((player) => (
             <li key={player.id} className="chip min-h-[40px]">
-              <Avatar name={player.displayName} hue={player.hue} size={24} />
+              <Avatar name={player.displayName} hue={player.hue} size={24} seed={avatarSeeds[player.id]} />
               <span className="max-w-[120px] truncate">{player.displayName}</span>
               {player.status === 'waiting' ? (
                 <span className="text-amber">⏳ {t('game.waitingBadge')}</span>

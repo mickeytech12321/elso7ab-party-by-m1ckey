@@ -8,6 +8,7 @@ workers_dev = true
 
 [vars]
 SUPABASE_URL = "https://tggilftggqetcxiadxwd.supabase.co"
+AI_JUDGE_MODEL = "@cf/zai-org/glm-4.7-flash"
 
 [[durable_objects.bindings]]
 name = "PARTY_ROOM"
@@ -16,3 +17,6 @@ class_name = "PartyRoom"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PartyRoom"]
+
+[ai]
+binding = "AI"

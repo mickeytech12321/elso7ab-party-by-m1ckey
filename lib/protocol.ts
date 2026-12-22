@@ -6,7 +6,7 @@
 
 export const PROTOCOL_VERSION = 1;
 
-export type RoomPhase = 'lobby' | 'playing' | 'grace' | 'reveal' | 'finished' | 'closed';
+export type RoomPhase = 'lobby' | 'playing' | 'grace' | 'judging' | 'reveal' | 'finished' | 'closed';
 
 export interface RoomSettings {
   mode: 'autobus' | 'trivia';
@@ -54,6 +54,10 @@ export interface RevealResult {
   correct?: boolean;
   points: number;
   verdicts?: Record<string, AutobusVerdict>;
+  /** AI judge reason per category (Arabic), when AI judged this round. */
+  reasons?: Record<string, string>;
+  /** AI judge canonical intended answer per category. */
+  canonicals?: Record<string, string>;
   overridden?: Record<string, boolean>;
 }
 
@@ -79,6 +83,8 @@ export interface RoomState {
     correctAnswer?: string;
     results: Record<string, RevealResult>;
     leaderboard: Array<{ playerId: string; displayName: string; score: number }>;
+    /** Present when the AI judge ran (or fell back) for this Autobus round. */
+    judge?: { usedAi: boolean; calls?: number; cached?: number; fallback?: boolean; ms?: number };
   };
   winnerId?: string;
   matchId: string;

@@ -63,6 +63,11 @@ export function RevealView({
             👑 {t('game.hostOverrideHint')}
           </p>
         )}
+        {state.settings.mode === 'autobus' && reveal.judge?.usedAi && (
+          <p className="mt-3 text-center">
+            <span className="chip border-teal/50 text-xs text-teal">{t('game.aiJudged')}</span>
+          </p>
+        )}
 
         {state.settings.mode === 'autobus' ? (
           <div className="mt-5 flex flex-col gap-5">
@@ -90,21 +95,33 @@ export function RevealView({
                       <li key={player.id} className="flex items-center gap-2.5 rounded-xl bg-card2/70 px-3 py-2">
                         <Avatar name={player.displayName} hue={player.hue} size={30} seed={avatarSeeds[player.id]} />
                         <span className="w-24 shrink-0 truncate text-sm font-bold text-muted">{player.displayName}</span>
-                        {isHost ? (
-                          <button
-                            type="button"
-                            data-testid="host-override"
-                            data-player-id={player.id}
-                            data-category-id={cat.id}
-                            onClick={() => onOverride(player.id, cat.id, !valid)}
-                            className="min-h-[40px] flex-1 rounded-lg px-2 text-start font-bold text-ink underline decoration-dotted underline-offset-4 hover:bg-card"
-                            dir="rtl"
-                          >
-                            {answer || t('game.noAnswer')}
-                          </button>
-                        ) : (
-                          <span className="flex-1 font-bold text-ink" dir="rtl">{answer || t('game.noAnswer')}</span>
-                        )}
+                        <span className="flex-1">
+                          {isHost ? (
+                            <button
+                              type="button"
+                              data-testid="host-override"
+                              data-player-id={player.id}
+                              data-category-id={cat.id}
+                              onClick={() => onOverride(player.id, cat.id, !valid)}
+                              className="min-h-[40px] w-full rounded-lg px-2 text-start font-bold text-ink underline decoration-dotted underline-offset-4 hover:bg-card"
+                              dir="rtl"
+                            >
+                              {answer || t('game.noAnswer')}
+                            </button>
+                          ) : (
+                            <span className="block px-2 font-bold text-ink" dir="rtl">{answer || t('game.noAnswer')}</span>
+                          )}
+                          {(() => {
+                            const reason = result?.reasons?.[cat.id];
+                            const canonical = result?.canonicals?.[cat.id];
+                            const countedAs = valid && canonical && answer && canonical !== answer
+                              ? `${t('game.countedAs')}: ${canonical}` : null;
+                            const note = !valid && reason ? reason : countedAs;
+                            return note ? (
+                              <span data-testid="judge-reason" className="block px-2 text-xs font-bold text-muted" dir="rtl">{note}</span>
+                            ) : null;
+                          })()}
+                        </span>
                         <span className={`chip text-xs ${verdictClasses(verdict)}`}>
                           {t(VERDICT_LABEL[verdict])} · {VERDICT_POINTS[verdict]}
                         </span>

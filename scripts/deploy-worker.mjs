@@ -40,6 +40,8 @@ const metadata = {
   compatibility_date: '2025-06-01',
   bindings: [
     { type: 'durable_object_namespace', name: 'PARTY_ROOM', class_name: 'PartyRoom' },
+    { type: 'ai', name: 'AI' },
+    { type: 'plain_text', name: 'AI_JUDGE_MODEL', text: process.env.AI_JUDGE_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
     { type: 'plain_text', name: 'SUPABASE_URL', text: SUPABASE_URL },
     { type: 'secret_text', name: 'SUPABASE_SERVICE_KEY', text: serviceKey },
   ],

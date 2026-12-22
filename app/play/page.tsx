@@ -425,7 +425,7 @@ function PlayInner() {
             {t('game.joinedPlay')}
           </p>
         )}
-        {selfWaiting && roomState.phase !== 'lobby' && roomState.phase !== 'closed' && (
+        {selfWaiting && roomState.phase !== 'lobby' && roomState.phase !== 'closed' && roomState.phase !== 'judging' && (
           <WaitingView state={roomState} onLeave={leaveRoom} />
         )}
         {!selfWaiting && roomState.phase === 'lobby' && (
@@ -450,6 +450,13 @@ function PlayInner() {
             state={roomState}
             onSubmit={(answer, wager) => transport.send({ type: 'submit-answer', payload: { answer, wager } })}
           />
+        )}
+        {roomState.phase === 'judging' && (
+          <div data-testid="judging-view" className="card animate-pop p-10 text-center">
+            <p className="text-5xl" aria-hidden="true">🤖</p>
+            <h2 className="mt-4 text-2xl font-black text-ink">{t('game.judging')}</h2>
+            <p className="mt-2 font-bold text-muted">{t('game.judgingDesc')}</p>
+          </div>
         )}
         {!selfWaiting && roomState.phase === 'reveal' && (
           <RevealView

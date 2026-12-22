@@ -452,9 +452,13 @@ function PlayInner() {
           />
         )}
         {roomState.phase === 'judging' && (
-          <div data-testid="judging-view" className="card animate-pop p-10 text-center">
-            <p className="text-5xl" aria-hidden="true">🤖</p>
-            <h2 className="mt-4 text-2xl font-black text-ink">{t('game.judging')}</h2>
+          <div data-testid="judging-view" className="card animate-pop p-10 text-center" role="status" aria-live="polite">
+            <div className="relative mx-auto h-20 w-20" aria-hidden="true">
+              <div className="absolute inset-0 rounded-full border-4 border-teal/20" />
+              <div className="absolute inset-0 animate-spin rounded-full border-4 border-transparent border-t-teal border-r-amber" />
+              <p className="absolute inset-0 flex items-center justify-center text-3xl">🤖</p>
+            </div>
+            <h2 className="mt-5 text-2xl font-black text-ink">{t('game.judging')}</h2>
             <p className="mt-2 font-bold text-muted">{t('game.judgingDesc')}</p>
           </div>
         )}

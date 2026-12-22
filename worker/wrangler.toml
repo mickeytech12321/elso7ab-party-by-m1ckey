@@ -20,3 +20,7 @@ new_sqlite_classes = ["PartyRoom"]
 
 [ai]
 binding = "AI"
+
+[[kv_namespaces]]
+binding = "JUDGE_CACHE"
+id = "57d6cab1663041ffa1db77975b8db710"

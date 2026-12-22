@@ -41,6 +41,8 @@ const metadata = {
   bindings: [
     { type: 'durable_object_namespace', name: 'PARTY_ROOM', class_name: 'PartyRoom' },
     { type: 'ai', name: 'AI' },
+    // Shared AI-judge verdict cache (all rooms). Namespace: elso7ab-judge-cache.
+    { type: 'kv_namespace', name: 'JUDGE_CACHE', namespace_id: '57d6cab1663041ffa1db77975b8db710' },
     { type: 'plain_text', name: 'AI_JUDGE_MODEL', text: process.env.AI_JUDGE_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
     { type: 'plain_text', name: 'SUPABASE_URL', text: SUPABASE_URL },
     { type: 'secret_text', name: 'SUPABASE_SERVICE_KEY', text: serviceKey },

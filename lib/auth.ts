@@ -61,7 +61,9 @@ export async function ensureProfile(user: PartyUser): Promise<void> {
 export async function signOut(): Promise<void> {
   const supabase = getSupabase();
   if (!supabase) return;
-  await supabase.auth.signOut();
+  // Local scope only: signing out of this game must not revoke the
+  // independent sessions in the other games / accounts page.
+  await supabase.auth.signOut({ scope: 'local' });
 }
 
 export { isSupabaseConfigured };

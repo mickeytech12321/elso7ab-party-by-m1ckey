@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { consumeFragmentSession } from '@/lib/central-auth';
+import { consumeFragmentHandoff } from '@/lib/central-auth';
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
 const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
@@ -14,9 +14,9 @@ let centralHandoff: Promise<void> | null = null;
 
 /**
  * Resolves once a central-login fragment handoff (if any) has been adopted
- * via auth.setSession(). The auth provider awaits this before reading the
- * session, so a player bouncing back from the accounts page never flashes
- * the signed-out state.
+ * (verifyOtp for a token hash, setSession for the legacy pair). The auth
+ * provider awaits this before reading the session, so a player bouncing
+ * back from the accounts page never flashes the signed-out state.
  */
 export function centralHandoffReady(): Promise<void> {
   return centralHandoff ?? Promise.resolve();
@@ -25,10 +25,10 @@ export function centralHandoffReady(): Promise<void> {
 export function getSupabase(): SupabaseClient | null {
   if (!isSupabaseConfigured) return null;
   if (!client) {
-    // Central-login handoff: strip the tokens the accounts page put in the
+    // Central-login handoff: strip what the accounts page put in the
     // URL fragment before anything else can read them, then adopt them.
     const handedOff =
-      typeof window !== 'undefined' ? consumeFragmentSession() : null;
+      typeof window !== 'undefined' ? consumeFragmentHandoff() : null;
     client = createClient(url, anonKey, {
       auth: {
         persistSession: true,
@@ -38,8 +38,19 @@ export function getSupabase(): SupabaseClient | null {
       },
     });
     if (handedOff) {
-      centralHandoff = client.auth
-        .setSession(handedOff)
+      // token_hash: exchange for this game's own independent session.
+      // legacy: temporary shared-session fallback during the switch-over.
+      centralHandoff = (
+        handedOff.kind === 'token_hash'
+          ? client.auth.verifyOtp({
+              token_hash: handedOff.token_hash,
+              type: handedOff.type,
+            })
+          : client.auth.setSession({
+              access_token: handedOff.access_token,
+              refresh_token: handedOff.refresh_token,
+            })
+      )
         .then(() => undefined)
         .catch(() => undefined);
     }

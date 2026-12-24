@@ -7,9 +7,11 @@ import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
  * Sign-in happens ONLY on the shared accounts page — Elso7ab Party has no
  * in-game login form. Signed-out online entry points link there with
  * `return_to` pointing back at this game (room code preserved in the
- * deep link when joining); the accounts page bounces back with the
- * Supabase session in the URL fragment, which we consume via
- * auth.setSession() and strip from the address bar immediately. Same
+ * deep link when joining); the accounts page bounces back with a
+ * one-time token hash in the URL fragment (`sb_token_hash` +
+ * `sb_type=magiclink`), which we exchange via auth.verifyOtp() for this
+ * game's OWN session (so refresh rotation here can't revoke the session
+ * in another game) and strip from the address bar immediately. Same
  * package as Question Roulette / Guess the Number / Khed3a.
  */
 
@@ -61,48 +63,69 @@ export function centralLoginUrl(
   return url.href;
 }
 
+const HANDOFF_PARAMS = [
+  'sb_token_hash',
+  'sb_type',
+  'sb_access_token',
+  'sb_refresh_token',
+] as const;
+
+export type FragmentHandoff =
+  | { kind: 'token_hash'; token_hash: string; type: 'magiclink' }
+  | { kind: 'legacy'; access_token: string; refresh_token: string };
+
 /**
- * Consume a session handed off in the URL fragment by the accounts page.
- * Strips the tokens from the address bar before anything else can read or
- * leak them. Returns the tokens, or null when this is a normal landing.
+ * Consume the login handoff in the URL fragment from the accounts page.
+ * Strips every handoff param from the address bar before anything else
+ * can read or leak them. Preferred: a one-time `sb_token_hash`
+ * (`sb_type=magiclink`) exchanged for an independent session. Temporary
+ * fallback: the legacy shared `sb_access_token`/`sb_refresh_token` pair.
+ * Returns null on a normal landing or an unusable handoff.
  */
-export function consumeFragmentSession(): {
-  access_token: string;
-  refresh_token: string;
-} | null {
+export function consumeFragmentHandoff(): FragmentHandoff | null {
   try {
     if (typeof window === 'undefined') return null;
     if (!window.location.hash || window.location.hash.length < 2) return null;
     const params = new URLSearchParams(window.location.hash.slice(1));
+    const tokenHash = params.get('sb_token_hash');
+    const type = params.get('sb_type');
     const access = params.get('sb_access_token');
     const refresh = params.get('sb_refresh_token');
-    if (!access || !refresh) return null;
-    params.delete('sb_access_token');
-    params.delete('sb_refresh_token');
+    if (!tokenHash && !access && !refresh) return null;
+    for (const key of HANDOFF_PARAMS) params.delete(key);
     const rest = params.toString();
     const clean = `${window.location.pathname}${window.location.search}${
       rest ? `#${rest}` : ''
     }`;
     window.history.replaceState(null, '', clean);
-    return { access_token: access, refresh_token: refresh };
+    if (tokenHash) {
+      return type === 'magiclink'
+        ? { kind: 'token_hash', token_hash: tokenHash, type: 'magiclink' }
+        : null;
+    }
+    if (access && refresh) {
+      return { kind: 'legacy', access_token: access, refresh_token: refresh };
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
 /**
- * Remove any handed-off tokens still sitting in the URL fragment.
- * consumeFragmentSession() strips them at client creation, but the Next.js
+ * Remove any handoff params still sitting in the URL fragment.
+ * consumeFragmentHandoff() strips them at client creation, but the Next.js
  * router can restore the landing URL (hash included) on mount, so the
  * auth provider calls this again after mount.
  */
 export function stripFragmentSession() {
   try {
     if (typeof window === 'undefined') return;
-    if (!window.location.hash.includes('sb_access_token')) return;
+    if (!HANDOFF_PARAMS.some((key) => window.location.hash.includes(key))) {
+      return;
+    }
     const params = new URLSearchParams(window.location.hash.slice(1));
-    params.delete('sb_access_token');
-    params.delete('sb_refresh_token');
+    for (const key of HANDOFF_PARAMS) params.delete(key);
     const rest = params.toString();
     window.history.replaceState(
       null,

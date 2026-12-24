@@ -154,5 +154,21 @@ for (let i = 0; i < 8; i += 1) {
 }
 check('rate limit kicks in', limited);
 
+// Host kick is general: account player kicked + banned from this room
+{
+  const room2 = makeRoom();
+  await new Promise((r) => setTimeout(r, 10));
+  await post(room2, '/init', { code: 'XYZ789', hostId: 'host-9', displayName: 'الهوست', settings: {} });
+  room2.room.players['acct-1'] = room2.newPlayer('acct-1', 'صاحب حساب');
+  room2.room.playerOrder.push('acct-1');
+  const hws = fakeWs(room2);
+  hws.attachment = { playerId: 'host-9', authDeadline: 0 };
+  await room2.webSocketMessage(hws, JSON.stringify({ type: 'kick-player', payload: { playerId: 'acct-1' } }));
+  check('host kicks account player', !room2.room.players['acct-1'] && room2.room.bannedPlayers.includes('acct-1'));
+  // host cannot kick self
+  await room2.webSocketMessage(hws, JSON.stringify({ type: 'kick-player', payload: { playerId: 'host-9' } }));
+  check('host cannot kick self', !!room2.room.players['host-9']);
+}
+
 console.log(failures ? `\n${failures} FAILURES` : '\nALL PASS');
 process.exit(failures ? 1 : 0);

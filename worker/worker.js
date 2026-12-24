@@ -526,6 +526,7 @@ export class PartyRoom {
         if (!this.room.aiVerdicts) this.room.aiVerdicts = {};
         if (this.room.invite === undefined) this.room.invite = null;
         if (!this.room.bannedGuests) this.room.bannedGuests = [];
+        if (!this.room.bannedPlayers) this.room.bannedPlayers = [];
         if (!this.room.guestJoinLog) this.room.guestJoinLog = [];
         if (!this.room.judgeInfo) this.room.judgeInfo = null;
         if (this.room.phase === 'judging') {
@@ -592,6 +593,7 @@ export class PartyRoom {
       matchWriteAttempts: 0,
       invite: null,
       bannedGuests: [],
+      bannedPlayers: [],
       guestJoinLog: [],
     };
     await this.save();
@@ -803,6 +805,11 @@ export class PartyRoom {
 
     const playerId = claims.sub;
     const room = this.room;
+    if (!guestClaims && (room.bannedPlayers || []).includes(playerId)) {
+      this.sendError(ws, 'KICKED', 'صاحب الأوضة خرّجك من الأوضة');
+      ws.close(4403, 'KICKED');
+      return;
+    }
     const existing = room.players[playerId];
     if (guestClaims && (!existing || !existing.isGuest)) {
       this.sendError(ws, 'UNAUTHORIZED', 'Guest seat not found');
@@ -1367,6 +1374,10 @@ export class PartyRoom {
         deviceHash: target.guestDeviceHash || null,
         ipHash: target.guestIpHash || null, at: Date.now(),
       });
+    } else {
+      // Host kick is general (account or guest): a kicked account player
+      // is banned from THIS room and cannot rejoin it.
+      if (!room.bannedPlayers.includes(targetId)) room.bannedPlayers.push(targetId);
     }
     if (room.phase === 'lobby') {
       delete room.players[targetId];

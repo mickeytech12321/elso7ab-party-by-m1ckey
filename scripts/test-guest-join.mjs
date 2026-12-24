@@ -144,7 +144,7 @@ hostWs.attachment = { playerId: 'host-1', authDeadline: 0 };
 await room.webSocketMessage(hostWs, JSON.stringify({ type: 'kick-player', payload: { playerId: guestId } }));
 check('kick removes guest', !room.room.players[guestId]);
 g = await guestJoinHttp('سارة', inv2.invite, 'dev-1');
-check('kicked device banned', g.status === 403 && g.body.error?.code === 'GUEST_BANNED', JSON.stringify(g.body));
+check('kicked guest can rejoin (removal only, no ban)', g.status === 200, JSON.stringify(g.body).slice(0, 80));
 
 // Rate limit: same device many joins
 let limited = false;
@@ -164,7 +164,7 @@ check('rate limit kicks in', limited);
   const hws = fakeWs(room2);
   hws.attachment = { playerId: 'host-9', authDeadline: 0 };
   await room2.webSocketMessage(hws, JSON.stringify({ type: 'kick-player', payload: { playerId: 'acct-1' } }));
-  check('host kicks account player', !room2.room.players['acct-1'] && room2.room.bannedPlayers.includes('acct-1'));
+  check('host kicks account player (removal only)', !room2.room.players['acct-1']);
   // host cannot kick self
   await room2.webSocketMessage(hws, JSON.stringify({ type: 'kick-player', payload: { playerId: 'host-9' } }));
   check('host cannot kick self', !!room2.room.players['host-9']);

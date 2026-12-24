@@ -525,8 +525,6 @@ export class PartyRoom {
       if (this.room) {
         if (!this.room.aiVerdicts) this.room.aiVerdicts = {};
         if (this.room.invite === undefined) this.room.invite = null;
-        if (!this.room.bannedGuests) this.room.bannedGuests = [];
-        if (!this.room.bannedPlayers) this.room.bannedPlayers = [];
         if (!this.room.guestJoinLog) this.room.guestJoinLog = [];
         if (!this.room.judgeInfo) this.room.judgeInfo = null;
         if (this.room.phase === 'judging') {
@@ -592,8 +590,6 @@ export class PartyRoom {
       matchWritePending: false,
       matchWriteAttempts: 0,
       invite: null,
-      bannedGuests: [],
-      bannedPlayers: [],
       guestJoinLog: [],
     };
     await this.save();
@@ -663,12 +659,6 @@ export class PartyRoom {
     }
     if (inv.uses >= inv.maxUses) {
       return fail(403, 'INVITE_INVALID', 'رابط الدعوة ده خلص.. اطلب من صاحب الأوضة رابط جديد');
-    }
-    // Bans (host kick) by device / IP hash.
-    if (room.bannedGuests.some((b) =>
-      (b.deviceHash && b.deviceHash === body.deviceHash) ||
-      (b.ipHash && b.ipHash === body.ipHash))) {
-      return fail(403, 'GUEST_BANNED', 'مش هتقدر تدخل الأوضة دي');
     }
     // Rate limits: per device/IP 5 joins / 10 min, per room 20 / 10 min.
     room.guestJoinLog = (room.guestJoinLog || []).filter((e) => now - e.at < 10 * 60 * 1000);
@@ -805,11 +795,6 @@ export class PartyRoom {
 
     const playerId = claims.sub;
     const room = this.room;
-    if (!guestClaims && (room.bannedPlayers || []).includes(playerId)) {
-      this.sendError(ws, 'KICKED', 'صاحب الأوضة خرّجك من الأوضة');
-      ws.close(4403, 'KICKED');
-      return;
-    }
     const existing = room.players[playerId];
     if (guestClaims && (!existing || !existing.isGuest)) {
       this.sendError(ws, 'UNAUTHORIZED', 'Guest seat not found');
@@ -1369,16 +1354,9 @@ export class PartyRoom {
     if (!target || targetId === room.hostId) {
       return this.sendError(ws, 'INVALID_MESSAGE', 'Unknown player');
     }
-    if (target.isGuest) {
-      room.bannedGuests.push({
-        deviceHash: target.guestDeviceHash || null,
-        ipHash: target.guestIpHash || null, at: Date.now(),
-      });
-    } else {
-      // Host kick is general (account or guest): a kicked account player
-      // is banned from THIS room and cannot rejoin it.
-      if (!room.bannedPlayers.includes(targetId)) room.bannedPlayers.push(targetId);
-    }
+    // Kick = removal only, no room ban (Mickey, 2026-12-24: friends
+    // teasing each other). Kicked player may rejoin normally; host can
+    // kick again if needed.
     if (room.phase === 'lobby') {
       delete room.players[targetId];
       room.playerOrder = room.playerOrder.filter((id) => id !== targetId);

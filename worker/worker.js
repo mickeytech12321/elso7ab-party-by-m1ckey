@@ -371,6 +371,85 @@ function cleanName(name, fallback) {
   return n || fallback || 'لاعب';
 }
 
+/* ---------------- guest invites + temporary guest identity ----------------
+ * Guests join a host room from the QR invite link with a name only.
+ * Layers: signed short-lived invite (expiry + max uses, host rotate/revoke),
+ * Turnstile verified server-side, server-issued guest token (kick/ban/rate
+ * limit), per-IP/device/room rate limits, name validation. The HMAC key is
+ * derived from the existing service secret; it never leaves the Worker. */
+// Invite lifetime = room lifetime (Mickey, 2026-12-24): no separate invite
+// clock. The invite is valid while the room is alive/active and dead when
+// the room is gone; host revoke/rotate still kills a leaked link. Expiry
+// never kicks players already inside — guest reconnect uses the guest
+// token, never the invite.
+const INVITE_MAX_USES = 24;
+const GUEST_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const GUEST_AVATARS = ['portrait-1','portrait-2','portrait-3','portrait-4','portrait-5','portrait-6'];
+const NAME_BLOCKLIST = ['admin','host','system','elso7ab','m1ckey','mickey','support','moderator'];
+function b64urlEncode(bytes) {
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+async function guestHmacKey(env) {
+  const digest = await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode(`elso7ab-guest-v1:${env.SUPABASE_SERVICE_KEY || ''}`));
+  return crypto.subtle.importKey('raw', digest, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+}
+async function signGuestToken(env, claims) {
+  const head = b64urlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
+  const body = b64urlEncode(new TextEncoder().encode(JSON.stringify(claims)));
+  const key = await guestHmacKey(env);
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${head}.${body}`));
+  return `${head}.${body}.${b64urlEncode(new Uint8Array(sig))}`;
+}
+async function verifyGuestToken(env, token, typ) {
+  if (!token || typeof token !== 'string') throw new Error('no token');
+  const parts = token.split('.');
+  if (parts.length !== 3) throw new Error('bad token');
+  const key = await guestHmacKey(env);
+  const ok = await crypto.subtle.verify('HMAC', key, b64urlToBytes(parts[2]),
+    new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
+  if (!ok) throw new Error('bad signature');
+  const claims = b64urlToJson(parts[1]);
+  if (claims.typ !== typ) throw new Error('bad typ');
+  // Invites carry no clock (room lifetime); guest tokens expire normally.
+  if (typ !== 'invite' && (!claims.exp || claims.exp <= Date.now())) throw new Error('expired');
+  return claims;
+}
+async function hashId(value) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(value || '')));
+  return b64urlEncode(new Uint8Array(digest)).slice(0, 24);
+}
+function validateGuestName(raw) {
+  const name = String(raw || '').replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
+    .replace(/\s+/g, ' ').trim().slice(0, 24);
+  if (name.length < 2) return { error: 'NAME_INVALID', message: 'الاسم قصير أوي' };
+  if (!/[\p{L}\p{N}]/u.test(name)) return { error: 'NAME_INVALID', message: 'اكتب اسم حقيقي' };
+  if (/https?:|www\.|@/.test(name)) return { error: 'NAME_INVALID', message: 'الاسم ماينفعش يكون لينك' };
+  const folded = normalizeArabic(name).replace(/\s/g, '');
+  if (NAME_BLOCKLIST.some((w) => folded.includes(w))) {
+    return { error: 'NAME_INVALID', message: 'الاسم ده محجوز، اختار اسم تاني' };
+  }
+  return { name };
+}
+async function verifyTurnstile(env, token, ip) {
+  if (!env.TURNSTILE_SECRET_KEY) return { ok: false, code: 'SERVICE_BUSY', message: 'التحقق مش متاح دلوقتي' };
+  if (!token) return { ok: false, code: 'CAPTCHA_FAILED', message: 'أكد إنك مش روبوت وكمل' };
+  try {
+    const form = new URLSearchParams({ secret: env.TURNSTILE_SECRET_KEY, response: token });
+    if (ip) form.set('remoteip', ip);
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST', body: form,
+    });
+    const body = await res.json().catch(() => ({}));
+    if (body.success) return { ok: true };
+    return { ok: false, code: 'CAPTCHA_FAILED', message: 'التحقق فشل، جرّب تاني' };
+  } catch {
+    return { ok: false, code: 'SERVICE_BUSY', message: 'التحقق مش متاح دلوقتي' };
+  }
+}
+
 /* ---------------- settings ---------------- */
 const LETTER_WEIGHTS = {
   'ا': 10, 'ب': 6, 'ت': 6, 'ث': 1, 'ج': 3, 'ح': 4, 'خ': 2, 'د': 5, 'ذ': 1, 'ر': 6,
@@ -445,6 +524,9 @@ export class PartyRoom {
       }
       if (this.room) {
         if (!this.room.aiVerdicts) this.room.aiVerdicts = {};
+        if (this.room.invite === undefined) this.room.invite = null;
+        if (!this.room.bannedGuests) this.room.bannedGuests = [];
+        if (!this.room.guestJoinLog) this.room.guestJoinLog = [];
         if (!this.room.judgeInfo) this.room.judgeInfo = null;
         if (this.room.phase === 'judging') {
           // Worker restarted mid-judging: reveal deterministically.
@@ -464,6 +546,8 @@ export class PartyRoom {
     const url = new URL(request.url);
     if (url.pathname === '/init' && request.method === 'POST') return this.init(await request.json());
     if (url.pathname === '/info') return this.info();
+    if (url.pathname === '/invite' && request.method === 'POST') return this.inviteAction(await request.json());
+    if (url.pathname === '/guest-join' && request.method === 'POST') return this.guestJoin(await request.json());
     if (url.pathname === '/ws') return this.handleWs(request);
     return new Response('not found', { status: 404 });
   }
@@ -506,18 +590,124 @@ export class PartyRoom {
       hostDisconnectedAt: 0,
       matchWritePending: false,
       matchWriteAttempts: 0,
+      invite: null,
+      bannedGuests: [],
+      guestJoinLog: [],
     };
     await this.save();
     return Response.json({ ok: true });
   }
 
-  newPlayer(id, displayName) {
+  newPlayer(id, displayName, guest = null) {
     return {
       id, displayName: cleanName(displayName), hue: hueFromId(id),
       connected: false, ready: false, score: 0, left: false,
       status: 'active', activeFromRound: 1, playedMatch: false,
+      isGuest: !!guest,
+      avatarSeed: guest && GUEST_AVATARS.includes(guest.avatarSeed) ? guest.avatarSeed : null,
+      guestDeviceHash: guest ? guest.deviceHash || null : null,
+      guestIpHash: guest ? guest.ipHash || null : null,
     };
   }
+
+  async currentInviteToken() {
+    const inv = this.room.invite;
+    return signGuestToken(this.env, {
+      typ: 'invite', room: this.room.code, jti: inv.jti, max: inv.maxUses,
+    });
+  }
+
+  async inviteAction(body) {
+    if (!this.room || this.room.phase === 'closed') {
+      return Response.json({ error: { code: 'ROOM_NOT_FOUND', message: 'Room not found' } }, { status: 404 });
+    }
+    const action = body.action || 'get';
+    const isHost = body.playerId === this.room.hostId;
+    if ((action === 'rotate' || action === 'revoke') && !isHost) {
+      return Response.json({ error: { code: 'NOT_HOST', message: 'Only the host can change the invite' } }, { status: 403 });
+    }
+    const now = Date.now();
+    const inv = this.room.invite;
+    const live = inv && !inv.revoked && inv.uses < inv.maxUses;
+    if (action === 'revoke') {
+      if (inv) inv.revoked = true;
+      await this.save();
+      return Response.json({ invite: null, revoked: true });
+    }
+    if (action === 'rotate' || !live) {
+      this.room.invite = {
+        jti: crypto.randomUUID(), createdAt: now,
+        maxUses: INVITE_MAX_USES, uses: 0, revoked: false,
+      };
+      await this.save();
+    }
+    const cur = this.room.invite;
+    return Response.json({
+      invite: await this.currentInviteToken(),
+      expiresAt: null, uses: cur.uses, maxUses: cur.maxUses,
+    });
+  }
+
+  async guestJoin(body) {
+    const fail = (status, code, message) =>
+      Response.json({ error: { code, message } }, { status });
+    if (!this.room || this.room.phase === 'closed') return fail(404, 'ROOM_NOT_FOUND', 'مش لاقيين الأوضة دي.. اتأكد من الكود');
+    const room = this.room;
+    const now = Date.now();
+    // Invite must be the room's current, unrevoked, unexpired invite.
+    const inv = room.invite;
+    if (!inv || inv.revoked || body.jti !== inv.jti) {
+      return fail(403, 'INVITE_INVALID', 'رابط الدعوة ده انتهى أو اتلغى.. اطلب من صاحب الأوضة رابط جديد');
+    }
+    if (inv.uses >= inv.maxUses) {
+      return fail(403, 'INVITE_INVALID', 'رابط الدعوة ده خلص.. اطلب من صاحب الأوضة رابط جديد');
+    }
+    // Bans (host kick) by device / IP hash.
+    if (room.bannedGuests.some((b) =>
+      (b.deviceHash && b.deviceHash === body.deviceHash) ||
+      (b.ipHash && b.ipHash === body.ipHash))) {
+      return fail(403, 'GUEST_BANNED', 'مش هتقدر تدخل الأوضة دي');
+    }
+    // Rate limits: per device/IP 5 joins / 10 min, per room 20 / 10 min.
+    room.guestJoinLog = (room.guestJoinLog || []).filter((e) => now - e.at < 10 * 60 * 1000);
+    const mine = room.guestJoinLog.filter((e) =>
+      e.deviceHash === body.deviceHash || e.ipHash === body.ipHash).length;
+    if (mine >= 5 || room.guestJoinLog.length >= 20) {
+      return fail(429, 'RATE_LIMITED', 'محاولات كتير.. استنى شوية وجرّب تاني');
+    }
+    const checked = validateGuestName(body.name);
+    if (checked.error) return fail(400, checked.error, checked.message);
+    const seats = Object.values(room.players).filter((p) => !p.left).length;
+    if (seats >= MAX_PLAYERS) return fail(409, 'ROOM_FULL', 'الأوضة كملت');
+    // Duplicate display name: suffix instead of rejecting.
+    let displayName = checked.name;
+    const taken = new Set(Object.values(room.players).filter((p) => !p.left)
+      .map((p) => normalizeArabic(p.displayName)));
+    if (taken.has(normalizeArabic(displayName))) {
+      let n = 2;
+      while (taken.has(normalizeArabic(`${displayName} (${n})`))) n += 1;
+      displayName = `${displayName} (${n})`;
+    }
+    const guestId = crypto.randomUUID();
+    const joined = this.newPlayer(guestId, displayName, {
+      avatarSeed: body.avatarSeed, deviceHash: body.deviceHash, ipHash: body.ipHash,
+    });
+    if (room.phase !== 'lobby') {
+      joined.status = 'waiting';
+      joined.activeFromRound = room.phase === 'finished' ? room.totalRounds + 1 : room.roundIndex + 1;
+    }
+    room.players[guestId] = joined;
+    room.playerOrder.push(guestId);
+    inv.uses += 1;
+    room.guestJoinLog.push({ at: now, deviceHash: body.deviceHash, ipHash: body.ipHash });
+    await this.save();
+    this.broadcast();
+    const guestToken = await signGuestToken(this.env, {
+      typ: 'guest', sub: guestId, room: room.code, exp: now + GUEST_TOKEN_TTL_MS,
+    });
+    return Response.json({ guestToken, guestId, displayName, code: room.code });
+  }
+
 
   info() {
     if (!this.room) return Response.json({ exists: false }, { status: 404 });
@@ -576,6 +766,7 @@ export class PartyRoom {
       case 'next-round': return this.onNextRound(ws, playerId);
       case 'rematch': return this.onRematch(ws, playerId);
       case 'leave': return this.onLeave(ws, playerId);
+      case 'kick-player': return this.onKick(ws, playerId, payload);
       default: this.sendError(ws, 'INVALID_MESSAGE', `Unknown type ${msg.type}`);
     }
   }
@@ -593,8 +784,15 @@ export class PartyRoom {
       return;
     }
     let claims;
+    let guestClaims = null;
     try {
-      claims = await verifyToken(this.env, msg.payload.accessToken);
+      if (msg.payload.guestToken) {
+        guestClaims = await verifyGuestToken(this.env, msg.payload.guestToken, 'guest');
+        if (!this.room || guestClaims.room !== this.room.code) throw new Error('wrong room');
+        claims = { sub: guestClaims.sub };
+      } else {
+        claims = await verifyToken(this.env, msg.payload.accessToken);
+      }
     } catch {
       this.sendError(ws, 'UNAUTHORIZED', 'Invalid or expired token');
       ws.close(4401, 'UNAUTHORIZED');
@@ -606,6 +804,11 @@ export class PartyRoom {
     const playerId = claims.sub;
     const room = this.room;
     const existing = room.players[playerId];
+    if (guestClaims && (!existing || !existing.isGuest)) {
+      this.sendError(ws, 'UNAUTHORIZED', 'Guest seat not found');
+      ws.close(4401, 'UNAUTHORIZED');
+      return;
+    }
     if (!existing) {
       const seats = Object.values(room.players).filter((p) => !p.left).length;
       if (seats >= MAX_PLAYERS) {
@@ -628,7 +831,7 @@ export class PartyRoom {
         // Left mid-match: seat restores (answers stand), marked back in.
         existing.left = false;
       }
-      if (msg.payload.displayName) existing.displayName = cleanName(msg.payload.displayName, existing.displayName);
+      if (msg.payload.displayName && !existing.isGuest) existing.displayName = cleanName(msg.payload.displayName, existing.displayName);
     }
     const player = room.players[playerId];
     player.connected = true;
@@ -1151,6 +1354,39 @@ export class PartyRoom {
     this.scheduleAlarm();
   }
 
+  async onKick(ws, playerId, payload) {
+    const room = this.room;
+    if (playerId !== room.hostId) return this.sendError(ws, 'NOT_HOST', 'Only the host can kick');
+    const targetId = payload.playerId;
+    const target = room.players[targetId];
+    if (!target || targetId === room.hostId) {
+      return this.sendError(ws, 'INVALID_MESSAGE', 'Unknown player');
+    }
+    if (target.isGuest) {
+      room.bannedGuests.push({
+        deviceHash: target.guestDeviceHash || null,
+        ipHash: target.guestIpHash || null, at: Date.now(),
+      });
+    }
+    if (room.phase === 'lobby') {
+      delete room.players[targetId];
+      room.playerOrder = room.playerOrder.filter((id) => id !== targetId);
+    } else {
+      target.left = true;
+      target.connected = false;
+    }
+    await this.save();
+    for (const s of this.ctx.getWebSockets()) {
+      if ((s.deserializeAttachment() || {}).playerId === targetId) {
+        this.sendError(s, 'KICKED', 'صاحب الأوضة خرّجك من الأوضة');
+        try { s.close(4403, 'KICKED'); } catch { /* noop */ }
+      }
+    }
+    this.broadcast();
+    this.maybeEarlyReveal();
+  }
+
+
   async onLeave(ws, playerId) {
     const room = this.room;
     if (playerId === room.hostId) {
@@ -1240,6 +1476,7 @@ export class PartyRoom {
     const room = this.room;
     const players = room.playerOrder.map((id) => room.players[id]).filter(Boolean).map((p) => ({
       id: p.id, displayName: p.displayName, hue: p.hue, isBot: false,
+      isGuest: !!p.isGuest, avatarSeed: p.avatarSeed || null,
       connected: p.connected, ready: p.ready, score: p.score,
       status: p.status || 'active',
       submitted: this.hasSubmitted(p.id),
@@ -1377,9 +1614,58 @@ export default {
       return errorResponse(request, 503, 'SERVICE_BUSY', 'Could not allocate a room code');
     }
 
-    if (roomMatch && !roomMatch[2] && request.method === 'GET') {
-      try { await requireAuth(request, env); }
+    const inviteMatch = url.pathname.match(/^\/rooms\/([A-Z2-9]{6})\/invite$/);
+    if (inviteMatch && request.method === 'POST') {
+      let claims;
+      try { claims = await requireAuth(request, env); }
       catch { return errorResponse(request, 401, 'UNAUTHORIZED', 'Invalid or expired token'); }
+      let body = {};
+      try { body = await request.json(); } catch { /* empty ok */ }
+      const stub = env.PARTY_ROOM.get(env.PARTY_ROOM.idFromName(`party:${inviteMatch[1]}`));
+      const res = await stub.fetch('https://do/invite', {
+        method: 'POST',
+        body: JSON.stringify({ action: body.action || 'get', playerId: claims.sub }),
+      });
+      return jsonResponse(request, await res.json().catch(() => ({})), res.status);
+    }
+
+    const guestMatch = url.pathname.match(/^\/rooms\/([A-Z2-9]{6})\/guest-join$/);
+    if (guestMatch && request.method === 'POST') {
+      let body = {};
+      try { body = await request.json(); } catch { /* handled below */ }
+      const ip = request.headers.get('CF-Connecting-IP') || '';
+      const captcha = await verifyTurnstile(env, body.turnstileToken, ip);
+      if (!captcha.ok) return errorResponse(request, 403, captcha.code, captcha.message);
+      let inviteClaims;
+      try {
+        inviteClaims = await verifyGuestToken(env, body.invite, 'invite');
+        if (inviteClaims.room !== guestMatch[1]) throw new Error('wrong room');
+      } catch {
+        return errorResponse(request, 403, 'INVITE_INVALID', 'رابط الدعوة ده انتهى أو اتلغى.. اطلب من صاحب الأوضة رابط جديد');
+      }
+      const stub = env.PARTY_ROOM.get(env.PARTY_ROOM.idFromName(`party:${guestMatch[1]}`));
+      const res = await stub.fetch('https://do/guest-join', {
+        method: 'POST',
+        body: JSON.stringify({
+          jti: inviteClaims.jti,
+          name: body.name,
+          avatarSeed: body.avatarSeed,
+          deviceHash: await hashId(`device:${String(body.deviceId || '').slice(0, 128)}`),
+          ipHash: await hashId(`ip:${ip}`),
+        }),
+      });
+      return jsonResponse(request, await res.json().catch(() => ({})), res.status);
+    }
+
+    if (roomMatch && !roomMatch[2] && request.method === 'GET') {
+      // Room info is public (phase/full/count only) so a QR guest can see
+      // full/not-found before entering a name; joining still needs the
+      // signed invite + Turnstile (guest) or an account session. If an
+      // Authorization header is present it must be valid.
+      if (request.headers.get('Authorization')) {
+        try { await requireAuth(request, env); }
+        catch { return errorResponse(request, 401, 'UNAUTHORIZED', 'Invalid or expired token'); }
+      }
       const stub = env.PARTY_ROOM.get(env.PARTY_ROOM.idFromName(`party:${roomMatch[1]}`));
       const res = await stub.fetch('https://do/info');
       if (res.status === 404) return errorResponse(request, 404, 'ROOM_NOT_FOUND', 'Room not found');

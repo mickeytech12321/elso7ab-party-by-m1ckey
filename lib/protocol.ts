@@ -40,6 +40,9 @@ export interface RoomPlayer {
   displayName: string;
   hue: number;
   isBot: boolean;
+  /** Guest joined by QR invite with a name only (no account). */
+  isGuest?: boolean;
+  avatarSeed?: string | null;
   connected: boolean;
   ready: boolean;
   score: number;
@@ -106,6 +109,7 @@ export type ClientIntent =
   | { type: 'next-round'; payload: Record<string, never> }
   | { type: 'rematch'; payload: Record<string, never> }
   | { type: 'leave'; payload: Record<string, never> }
+  | { type: 'kick-player'; payload: { playerId: string } }
   | { type: 'ping'; payload: Record<string, never> };
 
 export type ServerErrorCode =

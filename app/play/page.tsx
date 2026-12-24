@@ -27,6 +27,13 @@ import { TriviaRoundView } from '@/components/play/TriviaRoundView';
 import { RevealView } from '@/components/play/RevealView';
 import { ResultsView } from '@/components/play/ResultsView';
 import { WaitingView } from '@/components/play/WaitingView';
+import { TurnstileWidget } from '@/components/play/TurnstileWidget';
+import { PROFILE_PORTRAIT_IDS, profilePortraitUrl } from '@/lib/avatars';
+import {
+  clearGuestSession,
+  GuestError,
+  loadGuestSession,
+} from '@/lib/guest';
 
 type Screen = 'entry' | 'room' | 'full' | 'closed';
 
@@ -41,6 +48,10 @@ function PlayInner() {
   const deepLinkRaw = searchParams.get('join') ?? searchParams.get('code') ?? '';
   const deepLinkCode = normalizeRoomCode(deepLinkRaw);
   const hasDeepLink = deepLinkRaw.trim().length > 0;
+  // Signed guest invite from the host QR/link (?invite=...). With it, a
+  // signed-out friend joins by name only — no central-login redirect.
+  const inviteToken = searchParams.get('invite') ?? '';
+  const hasInvite = inviteToken.length > 20 && isValidRoomCode(deepLinkCode);
 
   const [content, setContent] = useState<PartyContent>(() => bundledContent());
   const [screen, setScreen] = useState<Screen>('entry');
@@ -62,6 +73,12 @@ function PlayInner() {
   const [closedReason, setClosedReason] = useState<string>('');
   const [joinPhase, setJoinPhase] = useState<string | null>(null);
   const [justJoined, setJustJoined] = useState(false);
+  const [guestName, setGuestName] = useState('');
+  const [guestAvatar, setGuestAvatar] = useState<string>(PROFILE_PORTRAIT_IDS[0]);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
+  const [guestBusy, setGuestBusy] = useState(false);
+  const [inRoomAsGuest, setInRoomAsGuest] = useState(false);
   const prevStatusRef = useRef<string | null>(null);
 
   const transportRef = useRef<RealtimeTransport | null>(null);
@@ -93,7 +110,7 @@ function PlayInner() {
   // the central accounts page — sign-in there bounces back into the room.
   // Loop-guarded: coming back still signed out shows the CTA instead.
   useEffect(() => {
-    if (!configured || loading || user || !hasDeepLink) return;
+    if (!configured || loading || user || !hasDeepLink || hasInvite) return;
     if (!isValidRoomCode(deepLinkCode)) {
       clearPendingJoin();
       return;
@@ -102,7 +119,7 @@ function PlayInner() {
     if (wasCentralRedirected(deepLinkCode)) return;
     markCentralRedirect(deepLinkCode);
     window.location.replace(centralLoginUrl(lang, `/play?join=${deepLinkCode}`));
-  }, [configured, loading, user, hasDeepLink, deepLinkCode, lang]);
+  }, [configured, loading, user, hasDeepLink, hasInvite, deepLinkCode, lang]);
 
   useEffect(() => {
     let alive = true;
@@ -169,7 +186,21 @@ function PlayInner() {
             clearPendingJoin();
             setClosedReason(code);
             setScreen('closed');
+          } else if (code === 'KICKED') {
+            clearGuestSession();
+            window.sessionStorage.removeItem(ACTIVE_ROOM_KEY);
+            setInRoomAsGuest(false);
+            setRoomState(null);
+            setError('guest.kicked');
+            setScreen('entry');
           } else if (code === 'UNAUTHORIZED') {
+            if (loadGuestSession()) {
+              clearGuestSession();
+              setInRoomAsGuest(false);
+              setError('guest.needInvite');
+              setScreen('entry');
+              return;
+            }
             // Session expired mid-flight: sign in centrally and come back
             // to the same room when we know it.
             const known =
@@ -189,7 +220,7 @@ function PlayInner() {
       setTransport(transport);
     }
     return transportRef.current;
-  }, [setRoomState, setClosedReason, setScreen, setTransport]);
+  }, [setRoomState, setClosedReason, setScreen, setTransport, setInRoomAsGuest, setError]);
 
   useEffect(() => {
     return () => {
@@ -281,7 +312,69 @@ function PlayInner() {
     };
   }, [screen, joinCode, attemptJoin, getTransport]);
 
+  const handleGuestJoin = async () => {
+    const name = guestName.trim();
+    if (name.length < 2) {
+      setError(t('guest.needName'));
+      return;
+    }
+    if (!turnstileToken && configured) {
+      setError(t('guest.needVerify'));
+      return;
+    }
+    setGuestBusy(true);
+    setError(null);
+    try {
+      const check = await getTransport().checkRoom(deepLinkCode);
+      if (check.full) {
+        setScreen('full');
+        return;
+      }
+      await getTransport().joinAsGuest({
+        code: deepLinkCode,
+        name,
+        avatarSeed: guestAvatar,
+        invite: inviteToken,
+        turnstileToken: turnstileToken ?? '',
+      });
+      saveDisplayName(name);
+      setInRoomAsGuest(true);
+    } catch (err) {
+      setTurnstileReset((n) => n + 1);
+      if (err instanceof GuestError || err instanceof TransportError) {
+        if (err.code === 'ROOM_FULL' || err.code === 'SERVICE_BUSY') setScreen('full');
+        else if (err.code === 'ROOM_NOT_FOUND') setError(t('room.notFound'));
+        else setError(err.message);
+      } else {
+        setError(t('common.error'));
+      }
+    } finally {
+      setGuestBusy(false);
+    }
+  };
+
+  // Guest refresh: rejoin the same seat with the tab's guest token.
+  const guestRejoinAttemptedRef = useRef(false);
+  useEffect(() => {
+    if (!configured || loading || user || guestRejoinAttemptedRef.current) return;
+    const session = loadGuestSession();
+    if (!session) return;
+    if (hasDeepLink && session.code !== deepLinkCode) return;
+    guestRejoinAttemptedRef.current = true;
+    const id = window.setTimeout(() => {
+      setJoinCode(session.code);
+      setInRoomAsGuest(true);
+      void getTransport().rejoinAsGuest(session).catch(() => {
+        clearGuestSession();
+        setInRoomAsGuest(false);
+      });
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [configured, loading, user, hasDeepLink, deepLinkCode, getTransport]);
+
   const leaveRoom = useCallback(() => {
+    clearGuestSession();
+    setInRoomAsGuest(false);
     window.sessionStorage.removeItem(ACTIVE_ROOM_KEY);
     transportRef.current?.send({ type: 'leave', payload: {} });
     transportRef.current?.disconnect();
@@ -289,7 +382,7 @@ function PlayInner() {
     setTransport(null);
     setRoomState(null);
     setScreen('entry');
-  }, [setTransport, setRoomState, setScreen]);
+  }, [setTransport, setRoomState, setScreen, setInRoomAsGuest]);
 
   // Invite deep link / pending join: once signed in, go straight into the
   // room (scanning into a running match lands in the waiting state and
@@ -436,6 +529,7 @@ function PlayInner() {
             onStart={() => transport.send({ type: 'start-game', payload: {} })}
             onUpdateSettings={(next) => transport.send({ type: 'update-settings', payload: { settings: next } })}
             onLeave={leaveRoom}
+            onKick={(playerId) => transport.send({ type: 'kick-player', payload: { playerId } })}
           />
         )}
         {!selfWaiting && (roomState.phase === 'playing' || roomState.phase === 'grace') && roomState.settings.mode === 'autobus' && (
@@ -485,7 +579,74 @@ function PlayInner() {
   // Signed out: online play needs the unified account — sign-in happens
   // on the central accounts page only (no in-game form). Solo/local stay
   // free below.
-  if (configured && !user) {
+  if (configured && !user && !inRoomAsGuest) {
+    if (hasInvite) {
+      return (
+        <main className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
+          <h1 className="text-center text-3xl font-black text-ink sm:text-4xl">{t('guest.title')}</h1>
+          <p className="mt-2 text-center font-semibold text-muted">{t('guest.sub')}</p>
+          <div className="card animate-pop mt-6 p-6 sm:p-8" data-testid="guest-join-card">
+            <p className="text-center font-bold text-muted">
+              {t('lobby.code')}{' '}
+              <span className="text-xl font-black tracking-[0.2em] text-teal" dir="ltr">{deepLinkCode}</span>
+            </p>
+            <label htmlFor="guest-name" className="mb-2 mt-5 block font-bold text-ink">{t('guest.name')}</label>
+            <input
+              id="guest-name"
+              data-testid="guest-name-input"
+              className="input"
+              dir="auto"
+              value={guestName}
+              onChange={(e) => setGuestName(e.target.value)}
+              placeholder={t('guest.namePlaceholder')}
+              maxLength={24}
+              autoComplete="nickname"
+            />
+            <p className="mb-2 mt-5 font-bold text-ink">{t('guest.avatar')}</p>
+            <div className="flex flex-wrap gap-2.5" role="radiogroup" aria-label={t('guest.avatar')}>
+              {PROFILE_PORTRAIT_IDS.map((seed) => (
+                <button
+                  key={seed}
+                  type="button"
+                  role="radio"
+                  aria-checked={guestAvatar === seed}
+                  data-testid={`guest-avatar-${seed}`}
+                  onClick={() => setGuestAvatar(seed)}
+                  className={`rounded-full p-0.5 transition-transform ${guestAvatar === seed ? 'ring-4 ring-teal scale-110' : 'ring-1 ring-line opacity-80'}`}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={profilePortraitUrl(seed) ?? ''} alt="" width={52} height={52} className="h-[52px] w-[52px] rounded-full object-cover" />
+                </button>
+              ))}
+            </div>
+            {shownError && (
+              <p role="alert" className="mt-4 rounded-2xl bg-coral/10 px-4 py-3 text-center font-bold text-coral">
+                {shownError.startsWith('guest.') ? t(shownError as never) : shownError}
+              </p>
+            )}
+            <div className="mt-4">
+              <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileReset} />
+            </div>
+            <button
+              type="button"
+              data-testid="guest-join"
+              onClick={() => void handleGuestJoin()}
+              disabled={guestBusy}
+              className="btn-primary mt-4 w-full text-lg"
+            >
+              {guestBusy ? t('guest.joining') : `🎟️ ${t('guest.join')}`}
+            </button>
+            <a href={centralSignInHref} data-testid="central-signin" className="mt-4 block text-center font-bold text-muted underline underline-offset-4 hover:text-ink">
+              {t('guest.orSignIn')}
+            </a>
+          </div>
+          <div className="mt-5 flex flex-col justify-center gap-3 sm:flex-row">
+            <Link href="/solo" className="btn-ghost flex-1">🎯 {t('play.soloLink')}</Link>
+            <Link href="/local" className="btn-ghost flex-1">📱 {t('play.localLink')}</Link>
+          </div>
+        </main>
+      );
+    }
     return (
       <main className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
         <h1 className="text-center text-3xl font-black text-ink sm:text-4xl">{t('play.title')}</h1>
@@ -506,6 +667,7 @@ function PlayInner() {
             {t('auth.goSignIn')}
           </a>
           <p className="mt-3 text-sm font-semibold text-muted">{t('auth.oneAccount')}</p>
+          <p className="mt-1 text-sm font-semibold text-muted">🎟️ {t('guest.needInvite')}</p>
         </div>
         <div className="mt-5 flex flex-col justify-center gap-3 sm:flex-row">
           <Link href="/solo" className="btn-ghost flex-1">🎯 {t('play.soloLink')}</Link>

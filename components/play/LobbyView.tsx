@@ -7,6 +7,7 @@ import type { PartyContent } from '@/lib/content';
 import type { RoomSettings, RoomState } from '@/lib/protocol';
 import { MAX_PLAYERS } from '@/lib/room-code';
 import { inviteUrlFor } from '@/lib/central-auth';
+import { inviteAction } from '@/lib/guest';
 import { useCanonicalOrigin } from '@/lib/use-central-login-url';
 import { useAvatarSeeds } from '@/lib/use-avatar-seeds';
 import { Avatar } from '@/components/shared/Avatar';
@@ -19,6 +20,7 @@ export function LobbyView({
   onStart,
   onUpdateSettings,
   onLeave,
+  onKick,
 }: {
   state: RoomState;
   content: PartyContent;
@@ -26,16 +28,56 @@ export function LobbyView({
   onStart: () => void;
   onUpdateSettings: (settings: RoomSettings) => void;
   onLeave: () => void;
+  onKick?: (playerId: string) => void;
 }) {
   const { t } = useLang();
   const [copied, setCopied] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const origin = useCanonicalOrigin();
-  const inviteUrl = inviteUrlFor(state.code, origin);
+  const [inviteToken, setInviteToken] = useState<string | null>(null);
+  const [inviteRevoked, setInviteRevoked] = useState(false);
+  const baseInviteUrl = inviteUrlFor(state.code, origin);
+  const inviteUrl = inviteToken
+    ? `${baseInviteUrl}&invite=${encodeURIComponent(inviteToken)}`
+    : baseInviteUrl;
   const isHost = state.hostId === state.selfId;
   const self = state.players.find((p) => p.id === state.selfId);
   const avatarSeeds = useAvatarSeeds(state.players.map((p) => p.id));
+
+  // Signed guest invite for the QR/link (expiry + max uses server-side).
+  useEffect(() => {
+    let active = true;
+    void inviteAction(state.code, 'get')
+      .then((info) => {
+        if (active && info.invite) setInviteToken(info.invite);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [state.code]);
+
+  const rotateInvite = async () => {
+    try {
+      const info = await inviteAction(state.code, 'rotate');
+      if (info.invite) {
+        setInviteToken(info.invite);
+        setInviteRevoked(false);
+      }
+    } catch {
+      // keep current QR
+    }
+  };
+  const revokeInvite = async () => {
+    try {
+      await inviteAction(state.code, 'revoke');
+      setInviteToken(null);
+      setInviteRevoked(true);
+    } catch {
+      // keep current QR
+    }
+  };
 
   // Room QR code: encodes the invite deep link, generated locally.
   // Preview deployments encode their own origin so scans land back here;
@@ -92,6 +134,19 @@ export function LobbyView({
               </button>
             </div>
             <p className="mt-3 font-semibold text-muted">{t('lobby.waitingPlayers')}</p>
+            {isHost && (
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5 sm:justify-start">
+                <button type="button" data-testid="invite-rotate" onClick={() => void rotateInvite()} className="btn-ghost min-h-[44px] px-4 py-2 text-sm">
+                  🔄 {t('guest.inviteRotate')}
+                </button>
+                <button type="button" data-testid="invite-revoke" onClick={() => void revokeInvite()} className="btn-ghost min-h-[44px] px-4 py-2 text-sm text-coral">
+                  🚫 {t('guest.inviteRevoke')}
+                </button>
+              </div>
+            )}
+            {inviteRevoked && (
+              <p role="alert" className="mt-2 text-sm font-bold text-coral">{t('guest.inviteRevoked')}</p>
+            )}
           </div>
           {qrDataUrl && (
             <div className="flex shrink-0 flex-col items-center gap-2">
@@ -108,6 +163,9 @@ export function LobbyView({
               <p className="max-w-[11rem] text-center text-xs font-bold text-muted">
                 {t('lobby.qrCaption')}
               </p>
+              <p className="max-w-[11rem] text-center text-xs font-semibold text-muted">
+                {t('guest.inviteHint')}
+              </p>
             </div>
           )}
         </div>
@@ -120,13 +178,24 @@ export function LobbyView({
         <ul data-testid="player-list" className="flex flex-col gap-2">
           {state.players.map((player) => (
             <li key={player.id} className="flex items-center gap-3 rounded-2xl bg-card2/70 px-3 py-2.5">
-              <Avatar name={player.displayName} hue={player.hue} size={40} seed={avatarSeeds[player.id]} />
+              <Avatar name={player.displayName} hue={player.hue} size={40} seed={player.avatarSeed ?? avatarSeeds[player.id]} />
               <span className="min-w-0 flex-1 truncate font-bold text-ink">
                 {player.displayName}
                 {player.id === state.selfId && <span className="ms-1.5 text-xs text-teal">({t('lobby.you')})</span>}
                 {player.id === state.hostId && <span className="chip ms-2 border-amber/50 text-xs text-amber">👑 {t('lobby.host')}</span>}
                 {player.isBot && <span className="chip ms-2 text-xs">🤖</span>}
+                {player.isGuest && <span className="chip ms-2 border-teal/50 text-xs text-teal">🎟️ {t('guest.badge')}</span>}
               </span>
+              {isHost && onKick && player.id !== state.selfId && (
+                <button
+                  type="button"
+                  data-testid={`kick-${player.id}`}
+                  onClick={() => onKick(player.id)}
+                  className="btn-ghost min-h-[36px] px-3 py-1 text-xs text-coral"
+                >
+                  {t('guest.kick')}
+                </button>
+              )}
               {player.status === 'waiting' ? (
                 <span className="chip border-amber/50 text-xs text-amber">⏳ {t('game.waitingBadge')}</span>
               ) : (

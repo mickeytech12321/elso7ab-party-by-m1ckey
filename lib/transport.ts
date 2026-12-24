@@ -7,6 +7,7 @@
  */
 
 import { getAccessToken, refreshAccessToken } from '@/lib/auth';
+import { guestJoin, type GuestSession } from '@/lib/guest';
 import { loadContent, bundledContent, findAutobusPack, findTriviaPack } from '@/lib/content';
 import {
   BOT_NAMES,
@@ -38,6 +39,14 @@ export interface RealtimeTransport {
   createRoom(settings: RoomSettings, displayName: string): Promise<{ code: string }>;
   checkRoom(code: string): Promise<RoomCheckResult>;
   joinRoom(code: string, displayName: string): Promise<void>;
+  joinAsGuest(input: {
+    code: string;
+    name: string;
+    avatarSeed: string;
+    invite: string;
+    turnstileToken: string;
+  }): Promise<void>;
+  rejoinAsGuest(session: GuestSession): Promise<void>;
   send(intent: ClientIntent): void;
   onMessage(handler: (msg: ServerMessage) => void): () => void;
   disconnect(): void;
@@ -61,6 +70,7 @@ export class CloudflareTransport implements RealtimeTransport {
   private handlers = new Set<(msg: ServerMessage) => void>();
   private code = '';
   private displayName = '';
+  private guestToken: string | null = null;
   private closedByUser = false;
   private reconnectTimer: number | null = null;
   private reconnectAttempts = 0;
@@ -89,8 +99,9 @@ export class CloudflareTransport implements RealtimeTransport {
   }
 
   async checkRoom(code: string): Promise<RoomCheckResult> {
+    const token = await getAccessToken();
     const res = await fetch(`${PARTY_WORKER_URL}/rooms/${encodeURIComponent(code)}`, {
-      headers: await this.authHeaders(),
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
@@ -101,16 +112,34 @@ export class CloudflareTransport implements RealtimeTransport {
   }
 
   async joinRoom(code: string, displayName: string): Promise<void> {
+    this.guestToken = null;
     await this.checkRoom(code);
     await this.connect(code, displayName);
+  }
+
+  async joinAsGuest(input: {
+    code: string;
+    name: string;
+    avatarSeed: string;
+    invite: string;
+    turnstileToken: string;
+  }): Promise<void> {
+    const session = await guestJoin(input);
+    this.guestToken = session.guestToken;
+    await this.connect(session.code, session.displayName);
+  }
+
+  async rejoinAsGuest(session: GuestSession): Promise<void> {
+    this.guestToken = session.guestToken;
+    await this.connect(session.code, session.displayName);
   }
 
   private async connect(code: string, displayName: string): Promise<void> {
     this.code = code;
     this.displayName = displayName;
     this.closedByUser = false;
-    const token = await getAccessToken();
-    if (!token) throw new TransportError('UNAUTHORIZED', 'No access token');
+    const token = this.guestToken ? null : await getAccessToken();
+    if (!this.guestToken && !token) throw new TransportError('UNAUTHORIZED', 'No access token');
     const wsBase = PARTY_WORKER_URL.replace(/^http/, 'ws');
     const ws = new WebSocket(`${wsBase}/rooms/${encodeURIComponent(code)}/ws`);
     this.ws = ws;
@@ -120,7 +149,9 @@ export class CloudflareTransport implements RealtimeTransport {
         window.clearTimeout(timeout);
         ws.send(JSON.stringify({
           type: 'auth',
-          payload: { protocolVersion: PROTOCOL_VERSION, accessToken: token, displayName },
+          payload: this.guestToken
+            ? { protocolVersion: PROTOCOL_VERSION, guestToken: this.guestToken, displayName }
+            : { protocolVersion: PROTOCOL_VERSION, accessToken: token, displayName },
         }));
         this.startPing();
         resolve();
@@ -152,7 +183,7 @@ export class CloudflareTransport implements RealtimeTransport {
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       void (async () => {
-        await refreshAccessToken();
+        if (!this.guestToken) await refreshAccessToken();
         try {
           await this.connect(this.code, this.displayName);
         } catch {
@@ -286,6 +317,14 @@ export class MockTransport implements RealtimeTransport {
       full: false,
       settings: { mode: 'autobus', packId: 'autobus-classic', rounds: 3, roundSeconds: 60, graceSeconds: 10, triviaSeconds: 30, wagerEnabled: true, allLetters: false, letterLang: 'ar' },
     };
+  }
+
+  async joinAsGuest(input: { code: string; name: string }): Promise<void> {
+    return this.joinRoom(input.code, input.name);
+  }
+
+  async rejoinAsGuest(session: GuestSession): Promise<void> {
+    return this.joinRoom(session.code, session.displayName);
   }
 
   async joinRoom(code: string, displayName: string): Promise<void> {

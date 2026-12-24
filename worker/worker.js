@@ -388,7 +388,13 @@ const GUEST_AVATARS = ['portrait-1','portrait-2','portrait-3','portrait-4','port
 // Reserved role names only (impersonation), matched per word token below —
 // never as substrings, and never the owner's/friends' own names: blocking
 // 'mickey'/'m1ckey' rejected Mickey himself at guest join (2026-12-24).
-const NAME_BLOCKLIST = ['admin','host','system','support','moderator'];
+const NAME_BLOCKLIST = [
+  'admin', 'host', 'system', 'support', 'moderator',
+  // Arabic equivalents (post-foldArabic forms; normalizeArabic strips a
+  // leading definite article only on longer names, so both forms listed):
+  'ادمن', 'هوست', 'سيستم', 'نظام', 'النظام', 'دعم', 'الدعم',
+  'مشرف', 'مودريتور', 'سابورت', 'اداره', 'الاداره',
+];
 function b64urlEncode(bytes) {
   let bin = '';
   for (const b of bytes) bin += String.fromCharCode(b);

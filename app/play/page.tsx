@@ -27,7 +27,10 @@ import { TriviaRoundView } from '@/components/play/TriviaRoundView';
 import { RevealView } from '@/components/play/RevealView';
 import { ResultsView } from '@/components/play/ResultsView';
 import { WaitingView } from '@/components/play/WaitingView';
-import { TurnstileWidget } from '@/components/play/TurnstileWidget';
+import {
+  TurnstileWidget,
+  type CaptchaStatus,
+} from '@/components/play/TurnstileWidget';
 import { PROFILE_PORTRAIT_IDS, profilePortraitUrl } from '@/lib/avatars';
 import {
   clearGuestSession,
@@ -76,10 +79,38 @@ function PlayInner() {
   const [guestName, setGuestName] = useState('');
   const [guestAvatar, setGuestAvatar] = useState<string>(PROFILE_PORTRAIT_IDS[0]);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  // Hidden-captcha status line (Mickey, 2026-12-24): the check starts as
+  // soon as the guest screen opens, typing never waits on it, and the
+  // join button only enables once verified.
+  const [captchaStatus, setCaptchaStatus] = useState<CaptchaStatus>('checking');
   const [turnstileReset, setTurnstileReset] = useState(0);
   const [guestBusy, setGuestBusy] = useState(false);
   const [inRoomAsGuest, setInRoomAsGuest] = useState(false);
   const prevStatusRef = useRef<string | null>(null);
+  useEffect(() => {
+    try {
+      const raw = window.sessionStorage.getItem('elso7ab-guest-form');
+      if (!raw) return;
+      const saved = JSON.parse(raw) as { name?: string; avatar?: string };
+      if (saved.name) setGuestName(saved.name);
+      if (saved.avatar && PROFILE_PORTRAIT_IDS.includes(saved.avatar as never)) {
+        setGuestAvatar(saved.avatar);
+      }
+    } catch {
+      // storage unavailable; the form just starts empty
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(
+        'elso7ab-guest-form',
+        JSON.stringify({ name: guestName, avatar: guestAvatar }),
+      );
+    } catch {
+      // ignore
+    }
+  }, [guestName, guestAvatar]);
 
   const transportRef = useRef<RealtimeTransport | null>(null);
   const [transport, setTransport] = useState<RealtimeTransport | null>(null);
@@ -624,17 +655,64 @@ function PlayInner() {
                 {shownError.startsWith('guest.') ? t(shownError as never) : shownError}
               </p>
             )}
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="guest-captcha-status"
+              data-status={captchaStatus}
+              className={`mt-4 rounded-2xl px-4 py-3 text-center font-bold ${
+                captchaStatus === 'verified'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : captchaStatus === 'failed'
+                    ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                    : 'bg-amber-400/20 text-amber-800 dark:text-amber-200'
+              }`}
+            >
+              {captchaStatus === 'verified'
+                ? `✅ ${t('guest.captchaVerified')}`
+                : captchaStatus === 'failed'
+                  ? `⛔ ${t('guest.captchaFailed')}`
+                  : `⏳ ${t('guest.captchaChecking')}`}
+              {captchaStatus === 'failed' && (
+                <span className="mt-3 flex flex-col justify-center gap-2 sm:flex-row">
+                  <button
+                    type="button"
+                    data-testid="guest-captcha-retry"
+                    onClick={() => setTurnstileReset((n) => n + 1)}
+                    className="btn-ghost"
+                  >
+                    🔁 {t('guest.captchaRetry')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="guest-captcha-reload"
+                    onClick={() => window.location.reload()}
+                    className="btn-ghost"
+                  >
+                    ↻ {t('guest.captchaReload')}
+                  </button>
+                </span>
+              )}
+            </div>
             <div className="mt-4">
-              <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileReset} />
+              <TurnstileWidget
+                onToken={setTurnstileToken}
+                onStatus={setCaptchaStatus}
+                resetKey={turnstileReset}
+              />
             </div>
             <button
               type="button"
               data-testid="guest-join"
               onClick={() => void handleGuestJoin()}
-              disabled={guestBusy}
-              className="btn-primary mt-4 w-full text-lg"
+              disabled={guestBusy || captchaStatus !== 'verified'}
+              className="btn-primary mt-4 w-full text-lg disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {guestBusy ? t('guest.joining') : `🎟️ ${t('guest.join')}`}
+              {guestBusy
+                ? t('guest.joining')
+                : captchaStatus === 'checking'
+                  ? `⏳ ${t('guest.needVerify')}`
+                  : `🎟️ ${t('guest.join')}`}
             </button>
             <a href={centralSignInHref} data-testid="central-signin" className="mt-4 block text-center font-bold text-muted underline underline-offset-4 hover:text-ink">
               {t('guest.orSignIn')}

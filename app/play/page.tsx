@@ -37,7 +37,7 @@ import {
   loadGuestSession,
 } from '@/lib/guest';
 
-type Screen = 'entry' | 'room' | 'full' | 'closed';
+type Screen = 'entry' | 'room' | 'full' | 'closed' | 'kicked';
 
 const ACTIVE_ROOM_KEY = 'elso7ab-active-room';
 
@@ -85,6 +85,7 @@ function PlayInner() {
   const [turnstileReset, setTurnstileReset] = useState(0);
   const [guestBusy, setGuestBusy] = useState(false);
   const [inRoomAsGuest, setInRoomAsGuest] = useState(false);
+  const [kickedCode, setKickedCode] = useState('');
   const prevStatusRef = useRef<string | null>(null);
   useEffect(() => {
     try {
@@ -209,12 +210,21 @@ function PlayInner() {
             setClosedReason(code);
             setScreen('closed');
           } else if (code === 'KICKED') {
+            // Kick is removal only (Mickey): show a card with a rejoin
+            // CTA back into the same room, account or guest.
+            const code2 = normalizeRoomCode(
+              window.sessionStorage.getItem(ACTIVE_ROOM_KEY) ?? '',
+            );
             clearGuestSession();
             window.sessionStorage.removeItem(ACTIVE_ROOM_KEY);
             setInRoomAsGuest(false);
             setRoomState(null);
-            setError('guest.kicked');
-            setScreen('entry');
+            setError(null);
+            if (isValidRoomCode(code2)) {
+              setKickedCode(code2);
+              setJoinCode(code2);
+            }
+            setScreen('kicked');
           } else if (code === 'UNAUTHORIZED') {
             if (loadGuestSession()) {
               clearGuestSession();
@@ -242,7 +252,7 @@ function PlayInner() {
       setTransport(transport);
     }
     return transportRef.current;
-  }, [setRoomState, setClosedReason, setScreen, setTransport, setInRoomAsGuest, setError]);
+  }, [setRoomState, setClosedReason, setScreen, setTransport, setInRoomAsGuest, setError, setKickedCode, setJoinCode]);
 
   useEffect(() => {
     return () => {
@@ -364,11 +374,23 @@ function PlayInner() {
     } catch (err) {
       setTurnstileReset((n) => n + 1);
       if (err instanceof GuestError || err instanceof TransportError) {
-        if (err.code === 'ROOM_FULL' || err.code === 'SERVICE_BUSY') setScreen('full');
+        if (err.code === 'RATE_LIMITED') {
+          // Worker message is hardcoded Arabic; localize client-side.
+          setError(t('guest.rateLimited'));
+        } else if (
+          !hasInvite &&
+          err.code !== 'NAME_INVALID' &&
+          err.code !== 'CAPTCHA_FAILED'
+        ) {
+          // Code-only entry is anti-enumeration: one generic message,
+          // never reveal not-found vs closed vs full vs other. Name /
+          // captcha errors are about the user's own input, so they stay.
+          setError(t('guest.codeJoinFailed'));
+        } else if (err.code === 'ROOM_FULL' || err.code === 'SERVICE_BUSY') setScreen('full');
         else if (err.code === 'ROOM_NOT_FOUND') setError(t('room.notFound'));
         else setError(err.message);
       } else {
-        setError(t('common.error'));
+        setError(hasInvite ? t('common.error') : t('guest.codeJoinFailed'));
       }
     } finally {
       setGuestBusy(false);
@@ -486,6 +508,42 @@ function PlayInner() {
     return (
       <main className="mx-auto max-w-2xl px-4 py-16 text-center">
         <p className="font-bold text-muted">{t('common.loading')}</p>
+      </main>
+    );
+  }
+
+  if (screen === 'kicked') {
+    return (
+      <main className="mx-auto max-w-2xl px-4 py-10 sm:px-6">
+        <div className="card animate-pop p-6 text-center sm:p-8" data-testid="kicked-card">
+          <p className="text-5xl" aria-hidden="true">👋</p>
+          <h1 className="mt-3 text-3xl font-black text-ink">{t('guest.kicked')}</h1>
+          <p className="mx-auto mt-3 max-w-md font-semibold leading-relaxed text-muted">{t('guest.kickedSub')}</p>
+          <div className="mt-6 flex flex-col justify-center gap-3 sm:flex-row">
+            <button
+              type="button"
+              data-testid="kicked-rejoin"
+              onClick={() => {
+                setError(null);
+                setScreen('entry');
+                // Signed-in: rejoin directly. Guest: the guest form
+                // reopens with code/name/avatar kept, fresh captcha.
+                if (user && isValidRoomCode(kickedCode)) {
+                  setTab('join');
+                  void attemptJoin(kickedCode);
+                }
+              }}
+              className="btn-primary text-lg"
+            >
+              🎟️ {t('guest.rejoin')}
+            </button>
+            <Link href="/solo" className="btn-ghost">{t('play.soloLink')}</Link>
+            <Link href="/local" className="btn-ghost">{t('play.localLink')}</Link>
+          </div>
+          <button type="button" onClick={() => setScreen('entry')} className="mt-4 font-bold text-muted underline underline-offset-4 hover:text-ink">
+            {t('room.backToPlay')}
+          </button>
+        </div>
       </main>
     );
   }
@@ -643,7 +701,19 @@ function PlayInner() {
             placeholder={t('guest.namePlaceholder')}
             maxLength={24}
             autoComplete="nickname"
+            aria-describedby="guest-name-hint"
           />
+          <p
+            id="guest-name-hint"
+            data-testid="guest-name-hint"
+            aria-live="polite"
+            className={`mt-1.5 flex items-center justify-between text-sm font-semibold ${
+              guestName.trim().length < 2 ? 'text-amber' : 'text-muted'
+            }`}
+          >
+            <span>{guestName.trim().length < 2 ? t('guest.nameHint') : ''}</span>
+            <span dir="ltr">{guestName.length}/24</span>
+          </p>
           <p className="mb-2 mt-5 font-bold text-ink">{t('guest.avatar')}</p>
           <div className="flex flex-wrap gap-2.5" role="radiogroup" aria-label={t('guest.avatar')}>
             {PROFILE_PORTRAIT_IDS.map((seed) => (
@@ -716,7 +786,7 @@ function PlayInner() {
             type="button"
             data-testid="guest-join"
             onClick={() => void handleGuestJoin()}
-            disabled={guestBusy || captchaStatus !== 'verified' || (!hasInvite && !isValidRoomCode(normalizeRoomCode(joinCode)))}
+            disabled={guestBusy || captchaStatus !== 'verified' || guestName.trim().length < 2 || (!hasInvite && !isValidRoomCode(normalizeRoomCode(joinCode)))}
             className="btn-primary mt-4 w-full text-lg disabled:cursor-not-allowed disabled:opacity-50"
           >
             {guestBusy

@@ -16,7 +16,6 @@ import {
   markCentralRedirect,
   readPendingJoin,
   savePendingJoin,
-  wasCentralRedirected,
 } from '@/lib/central-auth';
 import { useCentralLoginUrl } from '@/lib/use-central-login-url';
 import { loadDisplayName, saveDisplayName, saveLocalMatch } from '@/lib/persistence';
@@ -91,8 +90,11 @@ function PlayInner() {
     try {
       const raw = window.sessionStorage.getItem('elso7ab-guest-form');
       if (!raw) return;
-      const saved = JSON.parse(raw) as { name?: string; avatar?: string };
+      const saved = JSON.parse(raw) as { name?: string; avatar?: string; code?: string };
       if (saved.name) setGuestName(saved.name);
+      if (saved.code && !searchParams.get('join') && !searchParams.get('code')) {
+        setJoinCode(normalizeRoomCode(saved.code));
+      }
       if (saved.avatar && PROFILE_PORTRAIT_IDS.includes(saved.avatar as never)) {
         setGuestAvatar(saved.avatar);
       }
@@ -105,12 +107,12 @@ function PlayInner() {
     try {
       window.sessionStorage.setItem(
         'elso7ab-guest-form',
-        JSON.stringify({ name: guestName, avatar: guestAvatar }),
+        JSON.stringify({ name: guestName, avatar: guestAvatar, code: joinCode }),
       );
     } catch {
       // ignore
     }
-  }, [guestName, guestAvatar]);
+  }, [guestName, guestAvatar, joinCode]);
 
   const transportRef = useRef<RealtimeTransport | null>(null);
   const [transport, setTransport] = useState<RealtimeTransport | null>(null);
@@ -137,20 +139,9 @@ function PlayInner() {
     : '/play';
   const centralSignInHref = useCentralLoginUrl(lang, signInReturnPath);
 
-  // Signed-out deep link (QR scan): remember the room and go straight to
-  // the central accounts page — sign-in there bounces back into the room.
-  // Loop-guarded: coming back still signed out shows the CTA instead.
-  useEffect(() => {
-    if (!configured || loading || user || !hasDeepLink || hasInvite) return;
-    if (!isValidRoomCode(deepLinkCode)) {
-      clearPendingJoin();
-      return;
-    }
-    savePendingJoin(deepLinkCode);
-    if (wasCentralRedirected(deepLinkCode)) return;
-    markCentralRedirect(deepLinkCode);
-    window.location.replace(centralLoginUrl(lang, `/play?join=${deepLinkCode}`));
-  }, [configured, loading, user, hasDeepLink, hasInvite, deepLinkCode, lang]);
+  // Signed-out visitors are never thrown to forced login (Mickey,
+  // 2026-12-25): the play page opens on the guest form — join by room
+  // code (or the QR invite when present), creating stays locked.
 
   useEffect(() => {
     let alive = true;
@@ -345,6 +336,11 @@ function PlayInner() {
 
   const handleGuestJoin = async () => {
     const name = guestName.trim();
+    const code = hasInvite ? deepLinkCode : normalizeRoomCode(joinCode);
+    if (!isValidRoomCode(code)) {
+      setError(t('guest.needCode'));
+      return;
+    }
     if (name.length < 2) {
       setError(t('guest.needName'));
       return;
@@ -356,16 +352,11 @@ function PlayInner() {
     setGuestBusy(true);
     setError(null);
     try {
-      const check = await getTransport().checkRoom(deepLinkCode);
-      if (check.full) {
-        setScreen('full');
-        return;
-      }
       await getTransport().joinAsGuest({
-        code: deepLinkCode,
+        code,
         name,
         avatarSeed: guestAvatar,
-        invite: inviteToken,
+        invite: hasInvite ? inviteToken : undefined,
         turnstileToken: turnstileToken ?? '',
       });
       saveDisplayName(name);
@@ -607,145 +598,152 @@ function PlayInner() {
     );
   }
 
-  // Signed out: online play needs the unified account — sign-in happens
-  // on the central accounts page only (no in-game form). Solo/local stay
-  // free below.
+  // Signed out (Mickey, 2026-12-25): never thrown to forced login. The
+  // play page opens on the guest form — «ادخل بكود الروم» with code +
+  // name + avatar (the QR/link invite skips the code field), same
+  // hidden-captcha protections. Creating a room is blurred/locked
+  // («لإنشاء روم سجل دخول») until signed in. Solo/local stay free below.
   if (configured && !user && !inRoomAsGuest) {
-    if (hasInvite) {
-      return (
-        <main className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
-          <h1 className="text-center text-3xl font-black text-ink sm:text-4xl">{t('guest.title')}</h1>
-          <p className="mt-2 text-center font-semibold text-muted">{t('guest.sub')}</p>
-          <div className="card animate-pop mt-6 p-6 sm:p-8" data-testid="guest-join-card">
+    return (
+      <main className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
+        <h1 className="text-center text-3xl font-black text-ink sm:text-4xl">{hasInvite ? t('guest.title') : t('guest.codeTitle')}</h1>
+        <p className="mt-2 text-center font-semibold text-muted">{hasInvite ? t('guest.sub') : t('guest.codeSub')}</p>
+        <div className="card animate-pop mt-6 p-6 sm:p-8" data-testid="guest-join-card">
+          {hasInvite ? (
             <p className="text-center font-bold text-muted">
               {t('lobby.code')}{' '}
               <span className="text-xl font-black tracking-[0.2em] text-teal" dir="ltr">{deepLinkCode}</span>
             </p>
-            <label htmlFor="guest-name" className="mb-2 mt-5 block font-bold text-ink">{t('guest.name')}</label>
-            <input
-              id="guest-name"
-              data-testid="guest-name-input"
-              className="input"
-              dir="auto"
-              value={guestName}
-              onChange={(e) => setGuestName(e.target.value)}
-              placeholder={t('guest.namePlaceholder')}
-              maxLength={24}
-              autoComplete="nickname"
-            />
-            <p className="mb-2 mt-5 font-bold text-ink">{t('guest.avatar')}</p>
-            <div className="flex flex-wrap gap-2.5" role="radiogroup" aria-label={t('guest.avatar')}>
-              {PROFILE_PORTRAIT_IDS.map((seed) => (
-                <button
-                  key={seed}
-                  type="button"
-                  role="radio"
-                  aria-checked={guestAvatar === seed}
-                  data-testid={`guest-avatar-${seed}`}
-                  onClick={() => setGuestAvatar(seed)}
-                  className={`rounded-full p-0.5 transition-transform ${guestAvatar === seed ? 'ring-4 ring-teal scale-110' : 'ring-1 ring-line opacity-80'}`}
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={profilePortraitUrl(seed) ?? ''} alt="" width={52} height={52} className="h-[52px] w-[52px] rounded-full object-cover" />
-                </button>
-              ))}
-            </div>
-            {shownError && (
-              <p role="alert" className="mt-4 rounded-2xl bg-coral/10 px-4 py-3 text-center font-bold text-coral">
-                {shownError.startsWith('guest.') ? t(shownError as never) : shownError}
-              </p>
-            )}
-            <div
-              role="status"
-              aria-live="polite"
-              data-testid="guest-captcha-status"
-              data-status={captchaStatus}
-              className={`mt-4 rounded-2xl px-4 py-3 text-center font-bold ${
-                captchaStatus === 'verified'
-                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                  : captchaStatus === 'failed'
-                    ? 'bg-red-500/15 text-red-700 dark:text-red-300'
-                    : 'bg-amber-400/20 text-amber-800 dark:text-amber-200'
-              }`}
-            >
-              {captchaStatus === 'verified'
-                ? `✅ ${t('guest.captchaVerified')}`
-                : captchaStatus === 'failed'
-                  ? `⛔ ${t('guest.captchaFailed')}`
-                  : `⏳ ${t('guest.captchaChecking')}`}
-              {captchaStatus === 'failed' && (
-                <span className="mt-3 flex flex-col justify-center gap-2 sm:flex-row">
-                  <button
-                    type="button"
-                    data-testid="guest-captcha-retry"
-                    onClick={() => setTurnstileReset((n) => n + 1)}
-                    className="btn-ghost"
-                  >
-                    🔁 {t('guest.captchaRetry')}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="guest-captcha-reload"
-                    onClick={() => window.location.reload()}
-                    className="btn-ghost"
-                  >
-                    ↻ {t('guest.captchaReload')}
-                  </button>
-                </span>
-              )}
-            </div>
-            <div className="mt-4">
-              <TurnstileWidget
-                onToken={setTurnstileToken}
-                onStatus={setCaptchaStatus}
-                resetKey={turnstileReset}
+          ) : (
+            <>
+              <label htmlFor="guest-code" className="mb-2 block font-bold text-ink">{t('guest.code')}</label>
+              <input
+                id="guest-code"
+                data-testid="guest-code-input"
+                className="input text-center text-3xl font-black tracking-[0.3em]"
+                dir="ltr"
+                value={joinCode}
+                onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
+                placeholder={t('play.codePlaceholder')}
+                maxLength={6}
+                autoComplete="off"
+                autoCapitalize="characters"
               />
-            </div>
-            <button
-              type="button"
-              data-testid="guest-join"
-              onClick={() => void handleGuestJoin()}
-              disabled={guestBusy || captchaStatus !== 'verified'}
-              className="btn-primary mt-4 w-full text-lg disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {guestBusy
-                ? t('guest.joining')
-                : captchaStatus === 'checking'
-                  ? `⏳ ${t('guest.needVerify')}`
-                  : `🎟️ ${t('guest.join')}`}
-            </button>
-            <a href={centralSignInHref} data-testid="central-signin" className="mt-4 block text-center font-bold text-muted underline underline-offset-4 hover:text-ink">
-              {t('guest.orSignIn')}
+              <p className="mt-1.5 text-sm font-semibold text-muted">{t('play.codeHint')}</p>
+            </>
+          )}
+          <label htmlFor="guest-name" className="mb-2 mt-5 block font-bold text-ink">{t('guest.name')}</label>
+          <input
+            id="guest-name"
+            data-testid="guest-name-input"
+            className="input"
+            dir="auto"
+            value={guestName}
+            onChange={(e) => setGuestName(e.target.value)}
+            placeholder={t('guest.namePlaceholder')}
+            maxLength={24}
+            autoComplete="nickname"
+          />
+          <p className="mb-2 mt-5 font-bold text-ink">{t('guest.avatar')}</p>
+          <div className="flex flex-wrap gap-2.5" role="radiogroup" aria-label={t('guest.avatar')}>
+            {PROFILE_PORTRAIT_IDS.map((seed) => (
+              <button
+                key={seed}
+                type="button"
+                role="radio"
+                aria-checked={guestAvatar === seed}
+                data-testid={`guest-avatar-${seed}`}
+                onClick={() => setGuestAvatar(seed)}
+                className={`rounded-full p-0.5 transition-transform ${guestAvatar === seed ? 'ring-4 ring-teal scale-110' : 'ring-1 ring-line opacity-80'}`}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={profilePortraitUrl(seed) ?? ''} alt="" width={52} height={52} className="h-[52px] w-[52px] rounded-full object-cover" />
+              </button>
+            ))}
+          </div>
+          {shownError && (
+            <p role="alert" className="mt-4 rounded-2xl bg-coral/10 px-4 py-3 text-center font-bold text-coral">
+              {shownError.startsWith('guest.') ? t(shownError as never) : shownError}
+            </p>
+          )}
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="guest-captcha-status"
+            data-status={captchaStatus}
+            className={`mt-4 rounded-2xl px-4 py-3 text-center font-bold ${
+              captchaStatus === 'verified'
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : captchaStatus === 'failed'
+                  ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                  : 'bg-amber-400/20 text-amber-800 dark:text-amber-200'
+            }`}
+          >
+            {captchaStatus === 'verified'
+              ? `✅ ${t('guest.captchaVerified')}`
+              : captchaStatus === 'failed'
+                ? `⛔ ${t('guest.captchaFailed')}`
+                : `⏳ ${t('guest.captchaChecking')}`}
+            {captchaStatus === 'failed' && (
+              <span className="mt-3 flex flex-col justify-center gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  data-testid="guest-captcha-retry"
+                  onClick={() => setTurnstileReset((n) => n + 1)}
+                  className="btn-ghost"
+                >
+                  🔁 {t('guest.captchaRetry')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="guest-captcha-reload"
+                  onClick={() => window.location.reload()}
+                  className="btn-ghost"
+                >
+                  ↻ {t('guest.captchaReload')}
+                </button>
+              </span>
+            )}
+          </div>
+          <div className="mt-4">
+            <TurnstileWidget
+              onToken={setTurnstileToken}
+              onStatus={setCaptchaStatus}
+              resetKey={turnstileReset}
+            />
+          </div>
+          <button
+            type="button"
+            data-testid="guest-join"
+            onClick={() => void handleGuestJoin()}
+            disabled={guestBusy || captchaStatus !== 'verified' || (!hasInvite && !isValidRoomCode(normalizeRoomCode(joinCode)))}
+            className="btn-primary mt-4 w-full text-lg disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {guestBusy
+              ? t('guest.joining')
+              : captchaStatus === 'checking'
+                ? `⏳ ${t('guest.needVerify')}`
+                : `🎟️ ${t('guest.join')}`}
+          </button>
+          <a href={centralSignInHref} data-testid="central-signin" className="mt-4 block text-center font-bold text-muted underline underline-offset-4 hover:text-ink">
+            {t('guest.orSignIn')}
+          </a>
+        </div>
+        <div className="card relative mt-5 overflow-hidden p-6 text-center sm:p-8" data-testid="create-locked-card">
+          <div aria-hidden="true" className="pointer-events-none select-none blur-sm">
+            <p className="text-5xl">🚌</p>
+            <h2 className="mt-3 text-2xl font-black text-ink">✨ {t('play.create')}</h2>
+            <p className="mx-auto mt-2 max-w-md font-semibold leading-relaxed text-muted">{t('play.sub')}</p>
+            <div className="btn-primary mt-5 w-full text-lg">🚌 {t('play.createJoin')}</div>
+          </div>
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-card2/60 px-6">
+            <p className="text-4xl" aria-hidden="true">🔒</p>
+            <h2 className="mt-2 text-2xl font-black text-ink">{t('guest.createLocked')}</h2>
+            <p className="mx-auto mt-1 max-w-md font-semibold leading-relaxed text-muted">{t('guest.createLockedSub')}</p>
+            <a href={centralSignInHref} data-testid="create-locked-signin" className="btn-primary mt-4 text-lg">
+              {t('auth.goSignIn')}
             </a>
           </div>
-          <div className="mt-5 flex flex-col justify-center gap-3 sm:flex-row">
-            <Link href="/solo" className="btn-ghost flex-1">🎯 {t('play.soloLink')}</Link>
-            <Link href="/local" className="btn-ghost flex-1">📱 {t('play.localLink')}</Link>
-          </div>
-        </main>
-      );
-    }
-    return (
-      <main className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
-        <h1 className="text-center text-3xl font-black text-ink sm:text-4xl">{t('play.title')}</h1>
-        <p className="mt-2 text-center font-semibold text-muted">{t('play.sub')}</p>
-        <div className="card animate-pop mt-6 p-6 text-center sm:p-8" data-testid="central-signin-card">
-          <p className="text-5xl" aria-hidden="true">🚌</p>
-          <h2 className="mt-3 text-2xl font-black text-ink">{t('auth.centralTitle')}</h2>
-          <p className="mx-auto mt-2 max-w-md font-semibold leading-relaxed text-muted">
-            {t('play.needLogin')}
-          </p>
-          <p className="mx-auto mt-1 max-w-md text-sm font-semibold leading-relaxed text-muted">
-            {t('auth.centralText')}
-          </p>
-          {shownError && (
-            <p role="alert" className="mt-4 rounded-2xl bg-coral/10 px-4 py-3 font-bold text-coral">{shownError}</p>
-          )}
-          <a href={centralSignInHref} data-testid="central-signin" className="btn-primary mt-5 w-full text-lg">
-            {t('auth.goSignIn')}
-          </a>
-          <p className="mt-3 text-sm font-semibold text-muted">{t('auth.oneAccount')}</p>
-          <p className="mt-1 text-sm font-semibold text-muted">🎟️ {t('guest.needInvite')}</p>
         </div>
         <div className="mt-5 flex flex-col justify-center gap-3 sm:flex-row">
           <Link href="/solo" className="btn-ghost flex-1">🎯 {t('play.soloLink')}</Link>

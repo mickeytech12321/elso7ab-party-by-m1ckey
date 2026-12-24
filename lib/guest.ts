@@ -1,6 +1,6 @@
 /**
- * Guest QR join: a friend scans the host's QR, enters a name, and joins
- * with no account. The Worker verifies Turnstile + the signed invite and
+ * Guest join: a friend scans the host's QR or types the room code on
+ * the play page, enters a name, and joins with no account. The Worker verifies Turnstile + the signed invite and
  * issues a temporary guest token kept only in this tab's sessionStorage
  * (refresh rejoins the same seat; closing the tab ends the guest).
  */
@@ -88,7 +88,8 @@ export async function guestJoin(input: {
   code: string;
   name: string;
   avatarSeed: string;
-  invite: string;
+  /** Signed QR/link invite; omitted for code-only guest entry. */
+  invite?: string;
   turnstileToken: string;
 }): Promise<GuestSession> {
   const body = await workerJson(
@@ -99,7 +100,7 @@ export async function guestJoin(input: {
       body: JSON.stringify({
         name: input.name,
         avatarSeed: input.avatarSeed,
-        invite: input.invite,
+        ...(input.invite ? { invite: input.invite } : {}),
         turnstileToken: input.turnstileToken,
         deviceId: guestDeviceId(),
       }),

@@ -372,7 +372,9 @@ function cleanName(name, fallback) {
 }
 
 /* ---------------- guest invites + temporary guest identity ----------------
- * Guests join a host room from the QR invite link with a name only.
+ * Guests join a host room from the QR invite link with a name only, or
+ * (Mickey, 2026-12-25) by typing the room code on the play page with no
+ * invite at all — code-only entry is stricter (see codeAttemptGuard).
  * Layers: signed short-lived invite (expiry + max uses, host rotate/revoke),
  * Turnstile verified server-side, server-issued guest token (kick/ban/rate
  * limit), per-IP/device/room rate limits, name validation. The HMAC key is
@@ -383,6 +385,14 @@ function cleanName(name, fallback) {
 // never kicks players already inside — guest reconnect uses the guest
 // token, never the invite.
 const INVITE_MAX_USES = 24;
+// Code-only guest entry (no signed invite) is the brute-force surface, so
+// it gets a global attempt budget: 5 attempts / 10 min per IP hash and
+// per device hash, wrong codes counting the same as right ones, then a
+// cooldown until the window slides. Counted in a dedicated guard DO so
+// guesses at nonexistent rooms (each its own DO) still add up.
+const CODE_ATTEMPT_LIMIT = 5;
+const CODE_ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
+const CODE_GUARD_ID = 'party:__code-guard__';
 const GUEST_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const GUEST_AVATARS = ['portrait-1','portrait-2','portrait-3','portrait-4','portrait-5','portrait-6'];
 // Reserved role names only (impersonation), matched per word token below —
@@ -560,6 +570,7 @@ export class PartyRoom {
     if (url.pathname === '/info') return this.info();
     if (url.pathname === '/invite' && request.method === 'POST') return this.inviteAction(await request.json());
     if (url.pathname === '/guest-join' && request.method === 'POST') return this.guestJoin(await request.json());
+    if (url.pathname === '/code-attempt' && request.method === 'POST') return this.codeAttempt(await request.json());
     if (url.pathname === '/ws') return this.handleWs(request);
     return new Response('not found', { status: 404 });
   }
@@ -659,19 +670,53 @@ export class PartyRoom {
     });
   }
 
+  // Global code-only attempt guard (runs in the CODE_GUARD_ID instance,
+  // which never holds a room). Records the attempt BEFORE the room is
+  // looked up, so wrong-code guesses count exactly like right ones.
+  async codeAttempt(body) {
+    const now = Date.now();
+    let log = (await this.ctx.storage.get('codeAttempts')) || [];
+    log = log.filter((e) => now - e.at < CODE_ATTEMPT_WINDOW_MS);
+    const mine = log.filter((e) =>
+      e.deviceHash === body.deviceHash || e.ipHash === body.ipHash);
+    if (mine.length >= CODE_ATTEMPT_LIMIT) {
+      await this.ctx.storage.put('codeAttempts', log);
+      const retryAfterSec = Math.max(1,
+        Math.ceil((mine[0].at + CODE_ATTEMPT_WINDOW_MS - now) / 1000));
+      return Response.json(
+        { error: { code: 'RATE_LIMITED', message: 'محاولات كتير.. استنى شوية وجرّب تاني', retryAfterSec } },
+        { status: 429 });
+    }
+    log.push({ at: now, deviceHash: body.deviceHash, ipHash: body.ipHash });
+    await this.ctx.storage.put('codeAttempts', log);
+    return Response.json({ ok: true, remaining: CODE_ATTEMPT_LIMIT - mine.length - 1 });
+  }
+
   async guestJoin(body) {
     const fail = (status, code, message) =>
       Response.json({ error: { code, message } }, { status });
-    if (!this.room || this.room.phase === 'closed') return fail(404, 'ROOM_NOT_FOUND', 'مش لاقيين الأوضة دي.. اتأكد من الكود');
+    const codeOnly = body.codeOnly === true;
+    // Code-only errors are generic: never reveal whether the room exists,
+    // is closed, or is full to someone who only typed a code.
+    const genericFail = () =>
+      fail(403, 'GUEST_JOIN_FAILED', 'مش قادرين ندخلك دلوقتي.. اتأكد من الكود وجرّب تاني');
+    if (!this.room || this.room.phase === 'closed') {
+      return codeOnly ? genericFail()
+        : fail(404, 'ROOM_NOT_FOUND', 'مش لاقيين الأوضة دي.. اتأكد من الكود');
+    }
     const room = this.room;
     const now = Date.now();
     // Invite must be the room's current, unrevoked, unexpired invite.
+    // Code-only entry skips the invite (the front door already ran the
+    // mandatory Turnstile + global attempt guard for it).
     const inv = room.invite;
-    if (!inv || inv.revoked || body.jti !== inv.jti) {
-      return fail(403, 'INVITE_INVALID', 'رابط الدعوة ده انتهى أو اتلغى.. اطلب من صاحب الأوضة رابط جديد');
-    }
-    if (inv.uses >= inv.maxUses) {
-      return fail(403, 'INVITE_INVALID', 'رابط الدعوة ده خلص.. اطلب من صاحب الأوضة رابط جديد');
+    if (!codeOnly) {
+      if (!inv || inv.revoked || body.jti !== inv.jti) {
+        return fail(403, 'INVITE_INVALID', 'رابط الدعوة ده انتهى أو اتلغى.. اطلب من صاحب الأوضة رابط جديد');
+      }
+      if (inv.uses >= inv.maxUses) {
+        return fail(403, 'INVITE_INVALID', 'رابط الدعوة ده خلص.. اطلب من صاحب الأوضة رابط جديد');
+      }
     }
     // Rate limits: per device/IP 5 joins / 10 min, per room 20 / 10 min.
     room.guestJoinLog = (room.guestJoinLog || []).filter((e) => now - e.at < 10 * 60 * 1000);
@@ -683,7 +728,9 @@ export class PartyRoom {
     const checked = validateGuestName(body.name);
     if (checked.error) return fail(400, checked.error, checked.message);
     const seats = Object.values(room.players).filter((p) => !p.left).length;
-    if (seats >= MAX_PLAYERS) return fail(409, 'ROOM_FULL', 'الأوضة كملت');
+    if (seats >= MAX_PLAYERS) {
+      return codeOnly ? genericFail() : fail(409, 'ROOM_FULL', 'الأوضة كملت');
+    }
     // Duplicate display name: suffix instead of rejecting.
     let displayName = checked.name;
     const taken = new Set(Object.values(room.players).filter((p) => !p.left)
@@ -703,8 +750,8 @@ export class PartyRoom {
     }
     room.players[guestId] = joined;
     room.playerOrder.push(guestId);
-    inv.uses += 1;
-    room.guestJoinLog.push({ at: now, deviceHash: body.deviceHash, ipHash: body.ipHash });
+    if (!codeOnly && inv) inv.uses += 1;
+    room.guestJoinLog.push({ at: now, deviceHash: body.deviceHash, ipHash: body.ipHash, codeOnly });
     await this.save();
     this.broadcast();
     const guestToken = await signGuestToken(this.env, {
@@ -1636,24 +1683,44 @@ export default {
       let body = {};
       try { body = await request.json(); } catch { /* handled below */ }
       const ip = request.headers.get('CF-Connecting-IP') || '';
+      // Turnstile is mandatory on both paths (invite and code-only).
       const captcha = await verifyTurnstile(env, body.turnstileToken, ip);
       if (!captcha.ok) return errorResponse(request, 403, captcha.code, captcha.message);
-      let inviteClaims;
-      try {
-        inviteClaims = await verifyGuestToken(env, body.invite, 'invite');
-        if (inviteClaims.room !== guestMatch[1]) throw new Error('wrong room');
-      } catch {
-        return errorResponse(request, 403, 'INVITE_INVALID', 'رابط الدعوة ده انتهى أو اتلغى.. اطلب من صاحب الأوضة رابط جديد');
+      const deviceHash = await hashId(`device:${String(body.deviceId || '').slice(0, 128)}`);
+      const ipHash = await hashId(`ip:${ip}`);
+      const hasInvite = typeof body.invite === 'string' && body.invite.length > 20;
+      let jti = null;
+      if (hasInvite) {
+        let inviteClaims;
+        try {
+          inviteClaims = await verifyGuestToken(env, body.invite, 'invite');
+          if (inviteClaims.room !== guestMatch[1]) throw new Error('wrong room');
+        } catch {
+          return errorResponse(request, 403, 'INVITE_INVALID', 'رابط الدعوة ده انتهى أو اتلغى.. اطلب من صاحب الأوضة رابط جديد');
+        }
+        jti = inviteClaims.jti;
+      } else {
+        // Code-only: count the attempt globally before any room lookup,
+        // so guessing codes burns the same budget as joining.
+        const guard = env.PARTY_ROOM.get(env.PARTY_ROOM.idFromName(CODE_GUARD_ID));
+        const guardRes = await guard.fetch('https://do/code-attempt', {
+          method: 'POST',
+          body: JSON.stringify({ deviceHash, ipHash }),
+        });
+        if (!guardRes.ok) {
+          return jsonResponse(request, await guardRes.json().catch(() => ({})), guardRes.status);
+        }
       }
       const stub = env.PARTY_ROOM.get(env.PARTY_ROOM.idFromName(`party:${guestMatch[1]}`));
       const res = await stub.fetch('https://do/guest-join', {
         method: 'POST',
         body: JSON.stringify({
-          jti: inviteClaims.jti,
+          jti,
+          codeOnly: !hasInvite,
           name: body.name,
           avatarSeed: body.avatarSeed,
-          deviceHash: await hashId(`device:${String(body.deviceId || '').slice(0, 128)}`),
-          ipHash: await hashId(`ip:${ip}`),
+          deviceHash,
+          ipHash,
         }),
       });
       return jsonResponse(request, await res.json().catch(() => ({})), res.status);

@@ -43,7 +43,7 @@ export interface RealtimeTransport {
     code: string;
     name: string;
     avatarSeed: string;
-    invite: string;
+    invite?: string;
     turnstileToken: string;
   }): Promise<void>;
   rejoinAsGuest(session: GuestSession): Promise<void>;
@@ -121,7 +121,7 @@ export class CloudflareTransport implements RealtimeTransport {
     code: string;
     name: string;
     avatarSeed: string;
-    invite: string;
+    invite?: string;
     turnstileToken: string;
   }): Promise<void> {
     const session = await guestJoin(input);

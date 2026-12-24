@@ -154,6 +154,35 @@ for (let i = 0; i < 8; i += 1) {
 }
 check('rate limit kicks in', limited);
 
+
+// Regression (2026-12-24): ordinary names must pass — the blocklist once
+// contained 'mickey'/'m1ckey' as substrings, rejecting Mickey himself,
+// and 'host' as a substring rejected e.g. 'Ghost'. Fresh room so seat
+// count/rate limits from earlier checks cannot mask name validation.
+{
+  const room3 = makeRoom();
+  await new Promise((r) => setTimeout(r, 10));
+  await post(room3, '/init', { code: 'REG234', hostId: 'host-3', displayName: 'الهوست', settings: {} });
+  const inv3 = await (await post(room3, '/invite', { action: 'get', playerId: 'host-3' })).json();
+  const jti = JSON.parse(Buffer.from(inv3.invite.split('.')[1], 'base64url').toString()).jti;
+  let n = 0;
+  const join3 = async (name) => {
+    n += 1;
+    const r = await post(room3, '/guest-join', {
+      jti, name, avatarSeed: 'portrait-2', deviceHash: `d${n}`, ipHash: `i${n}`,
+    });
+    return { status: r.status, body: await r.json().catch(() => ({})) };
+  };
+  for (const name of ['Mickey', 'M1ckey', 'Ahmed', 'ميكي', 'Ghost']) {
+    const r = await join3(name);
+    check(`ordinary name passes: ${name}`, r.status === 200 && !!r.body.guestToken, JSON.stringify(r.body).slice(0, 80));
+  }
+  for (const name of ['host', 'system', 'admin2']) {
+    const r = await join3(name);
+    check(`reserved role name rejected: ${name}`, r.status === 400 && r.body.error?.code === 'NAME_INVALID');
+  }
+}
+
 // Host kick is general: account player kicked + banned from this room
 {
   const room2 = makeRoom();

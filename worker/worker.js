@@ -385,7 +385,10 @@ function cleanName(name, fallback) {
 const INVITE_MAX_USES = 24;
 const GUEST_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const GUEST_AVATARS = ['portrait-1','portrait-2','portrait-3','portrait-4','portrait-5','portrait-6'];
-const NAME_BLOCKLIST = ['admin','host','system','elso7ab','m1ckey','mickey','support','moderator'];
+// Reserved role names only (impersonation), matched per word token below —
+// never as substrings, and never the owner's/friends' own names: blocking
+// 'mickey'/'m1ckey' rejected Mickey himself at guest join (2026-12-24).
+const NAME_BLOCKLIST = ['admin','host','system','support','moderator'];
 function b64urlEncode(bytes) {
   let bin = '';
   for (const b of bytes) bin += String.fromCharCode(b);
@@ -427,8 +430,12 @@ function validateGuestName(raw) {
   if (name.length < 2) return { error: 'NAME_INVALID', message: 'الاسم قصير أوي' };
   if (!/[\p{L}\p{N}]/u.test(name)) return { error: 'NAME_INVALID', message: 'اكتب اسم حقيقي' };
   if (/https?:|www\.|@/.test(name)) return { error: 'NAME_INVALID', message: 'الاسم ماينفعش يكون لينك' };
-  const folded = normalizeArabic(name).replace(/\s/g, '');
-  if (NAME_BLOCKLIST.some((w) => folded.includes(w))) {
+  // Token match (digits stripped per token): 'admin'/'admin2'/'the host'
+  // are reserved, but ordinary names containing a reserved substring
+  // ('Ghost', 'Mickey') pass.
+  const tokens = normalizeArabic(name).split(/[^\p{L}\p{N}]+/u)
+    .map((t) => t.replace(/\p{N}/gu, '')).filter(Boolean);
+  if (tokens.some((t) => NAME_BLOCKLIST.includes(t))) {
     return { error: 'NAME_INVALID', message: 'الاسم ده محجوز، اختار اسم تاني' };
   }
   return { name };

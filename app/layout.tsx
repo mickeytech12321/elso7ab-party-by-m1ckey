@@ -4,6 +4,7 @@ import './globals.css';
 import { LangProvider } from '@/lib/i18n';
 import { AuthProvider } from '@/lib/auth-context';
 import { Navbar } from '@/components/shared/Navbar';
+import { HandoffErrorBanner } from '@/components/auth/HandoffErrorBanner';
 import { Footer } from '@/components/shared/Footer';
 import { ServiceWorkerRegister } from '@/components/shared/ServiceWorkerRegister';
 
@@ -43,7 +44,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <LangProvider>
           <AuthProvider>
             <Navbar />
-            <div className="pt-20">{children}</div>
+            <div className="pt-20">
+              <HandoffErrorBanner />
+              {children}
+            </div>
             <Footer />
             <ServiceWorkerRegister />
           </AuthProvider>

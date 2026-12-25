@@ -1,5 +1,9 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { consumeFragmentHandoff } from '@/lib/central-auth';
+import {
+  consumeFragmentHandoff,
+  handoffRetryUrl,
+  redeemFragmentHandoff,
+} from '@/lib/central-auth';
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
 const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
@@ -11,10 +15,21 @@ export const isWorkerConfigured = PARTY_WORKER_URL.length > 0;
 
 let client: SupabaseClient | null = null;
 let centralHandoff: Promise<void> | null = null;
+let handoffError: { retryUrl: string } | null = null;
+
+/**
+ * Set when a central-login handoff arrived but failed — signed-claim
+ * verification or verifyOtp itself. HandoffErrorBanner reads this after
+ * centralHandoffReady() resolves and offers a retry through the accounts
+ * page that returns to the same path/query (room code preserved).
+ */
+export function centralHandoffError(): { retryUrl: string } | null {
+  return handoffError;
+}
 
 /**
  * Resolves once a central-login fragment handoff (if any) has been adopted
- * (verifyOtp for a token hash, setSession for the legacy pair). The auth
+ * (verifyOtp for a token hash). The auth
  * provider awaits this before reading the session, so a player bouncing
  * back from the accounts page never flashes the signed-out state.
  */
@@ -23,12 +38,18 @@ export function centralHandoffReady(): Promise<void> {
 }
 
 export function getSupabase(): SupabaseClient | null {
-  if (!isSupabaseConfigured) return null;
   if (!client) {
     // Central-login handoff: strip what the accounts page put in the
-    // URL fragment before anything else can read them, then adopt them.
+    // URL fragment before anything else can read them, then redeem.
     const handedOff =
       typeof window !== 'undefined' ? consumeFragmentHandoff() : null;
+    if (!isSupabaseConfigured) {
+      if (handedOff && typeof window !== 'undefined') {
+        handoffError = { retryUrl: handoffRetryUrl(window.location.href) };
+        centralHandoff = Promise.resolve();
+      }
+      return null;
+    }
     client = createClient(url, anonKey, {
       auth: {
         persistSession: true,
@@ -38,21 +59,20 @@ export function getSupabase(): SupabaseClient | null {
       },
     });
     if (handedOff) {
-      // token_hash: exchange for this game's own independent session.
-      // legacy: temporary shared-session fallback during the switch-over.
-      centralHandoff = (
-        handedOff.kind === 'token_hash'
-          ? client.auth.verifyOtp({
-              token_hash: handedOff.token_hash,
-              type: handedOff.type,
-            })
-          : client.auth.setSession({
-              access_token: handedOff.access_token,
-              refresh_token: handedOff.refresh_token,
-            })
+      const supabase = client;
+      const retryUrl = handoffRetryUrl(window.location.href);
+      // Verify the signed claim first; only then exchange the token hash
+      // for a session belonging to this game only. Any failure (claim or
+      // verifyOtp error) surfaces via centralHandoffError().
+      centralHandoff = redeemFragmentHandoff(handedOff, (args) =>
+        supabase.auth.verifyOtp(args),
       )
-        .then(() => undefined)
-        .catch(() => undefined);
+        .then((result) => {
+          if (!result.ok) handoffError = { retryUrl };
+        })
+        .catch(() => {
+          handoffError = { retryUrl };
+        });
     }
   }
   return client;
